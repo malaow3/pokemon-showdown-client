@@ -28,6 +28,7 @@ declare const html: any;
 // defined in battle-log-misc
 declare function MD5(input: string): string;
 declare function formatText(input: string, isTrusted?: boolean): string;
+declare function getPokebinBase(): string;
 export { MD5, formatText };
 
 export class BattleLog {
@@ -35,6 +36,8 @@ export class BattleLog {
 	innerElem: HTMLDivElement;
 	scene: BattleScene | null = null;
 	preemptElem: HTMLDivElement = null!;
+	/** The BO3 game-ready prompt should remain after subsequent battle messages. */
+	readyPrompt: HTMLDivElement | null = null;
 	atBottom = true;
 	skippedLines = false;
 	className: string;
@@ -113,6 +116,7 @@ export class BattleLog {
 		}
 		this.innerElem.innerHTML = '';
 		if (this.preemptElem) this.preemptElem.innerHTML = '';
+		this.readyPrompt = null;
 		this.atBottom = true;
 		this.skippedLines = false;
 		this.joinLeave = null;
@@ -224,6 +228,7 @@ export class BattleLog {
 			const buf = joins && leaves ? TL`${joins}; ${leaves}` : joins || leaves;
 			this.joinLeave.element.innerHTML = `<small class="gray">${BattleLog.escapeHTML(buf)}</small>`;
 			(preempt ? this.preemptElem : this.innerElem).appendChild(this.joinLeave.element);
+			this.moveReadyPromptToBottom();
 			return;
 		}
 
@@ -243,6 +248,7 @@ export class BattleLog {
 			const renameFrom = BattleLog.escapeHTML(this.lastRename.from);
 			this.lastRename.element.innerHTML = `<small class="gray">${TL`${renameTo} renamed from ${renameFrom}.`}</small>`;
 			(preempt ? this.preemptElem : this.innerElem).appendChild(this.lastRename.element);
+			this.moveReadyPromptToBottom();
 			return;
 		}
 
@@ -361,8 +367,69 @@ export class BattleLog {
 				}
 				return buf;
 			}).join('');
-			divHTML = `<div class="infobox"><details class="details"><summary>${TL`Open team sheet for ${side.name}`}</summary>${exportedTeam}</details></div>`;
-			break;
+
+			// Generate OTS text for PokeBin upload (strips EVs/IVs/Nature)
+			const otsSets = team.map(set => {
+				const otsSet: Partial<Dex.PokemonSet> = {
+					species: set.species,
+					moves: set.moves,
+				};
+				if (set.name) otsSet.name = set.name;
+				if (set.item) otsSet.item = set.item;
+				if (set.ability) otsSet.ability = set.ability;
+				if (set.gender) otsSet.gender = set.gender;
+				if (set.level) otsSet.level = set.level;
+				if (set.shiny) otsSet.shiny = set.shiny;
+				if (set.teraType) otsSet.teraType = set.teraType;
+				if (set.gigantamax) otsSet.gigantamax = set.gigantamax;
+				if (set.dynamaxLevel) otsSet.dynamaxLevel = set.dynamaxLevel;
+				if (set.pokeball) otsSet.pokeball = set.pokeball;
+				if (set.hpType) otsSet.hpType = set.hpType;
+				if (typeof set.happiness === 'number') otsSet.happiness = set.happiness;
+				return otsSet as Dex.PokemonSet;
+			});
+			const otsContent = Teams.export(otsSets, battle.dex).trim();
+			const pokebinButtonHtml = `<button class="button pokebinOtsUpload" style="margin-top:4px"><i class="fa fa-upload"></i> Upload to PokeBin</button>`;
+
+			const el = document.createElement('div');
+			el.className = divClass;
+			el.innerHTML = `<div class="infobox"><details class="details"><summary>${TL`Open team sheet for ${side.name}`}</summary>${pokebinButtonHtml}<br />${exportedTeam}</details></div>`;
+
+			const pokebinBtn = el.querySelector('.pokebinOtsUpload');
+			pokebinBtn?.addEventListener('click', e => {
+				e.preventDefault();
+				const author = side.name;
+				const format = battle.tier || '';
+				const baseData = {
+					title: `${author}'s OTS`,
+					author,
+					format,
+					rental: '',
+					notes: '',
+					content: otsContent,
+				};
+				const formData = { encrypted: false, data: baseData };
+				const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(formData))));
+
+				const form = document.createElement('form');
+				form.method = 'POST';
+				form.action = `${getPokebinBase()}/create`;
+				form.target = '_blank';
+
+				const input = document.createElement('input');
+				input.type = 'hidden';
+				input.name = 'data';
+				input.value = encoded;
+				form.appendChild(input);
+
+				document.body.appendChild(form);
+				form.submit();
+				document.body.removeChild(form);
+			});
+
+			this.addNode(el, preempt);
+			this.joinLeave = null;
+			return;
 		}
 
 		case 'seed': case 'choice': case ':': case 'timer': case 't:':
@@ -976,8 +1043,14 @@ export class BattleLog {
 		this.scene?.message(sceneMessage);
 		this.addDiv('battle-history', message);
 	}
+	moveReadyPromptToBottom() {
+		if (this.readyPrompt?.parentElement === this.innerElem) {
+			this.innerElem.appendChild(this.readyPrompt);
+		}
+	}
 	addNode(node: HTMLElement, preempt?: boolean) {
 		(preempt ? this.preemptElem : this.innerElem).appendChild(node);
+		if (!preempt && node !== this.readyPrompt) this.moveReadyPromptToBottom();
 		if (this.atBottom) {
 			this.elem.scrollTop = this.elem.scrollHeight;
 		}
@@ -1009,6 +1082,7 @@ export class BattleLog {
 	}
 	changeUhtml(id: string, htmlSrc: string, forceAdd?: boolean) {
 		id = toID(id);
+		const isReadyPrompt = /(?:I'm ready|Are you ready for game \d+)/i.test(htmlSrc);
 		const classContains = ' uhtml-' + id + ' ';
 		let elements = [] as HTMLDivElement[];
 		for (const node of this.innerElem.childNodes as any) {
@@ -1027,6 +1101,12 @@ export class BattleLog {
 			for (const element of elements) {
 				element.innerHTML = BattleLog.sanitizeHTML(htmlSrc);
 			}
+			if (isReadyPrompt) {
+				this.readyPrompt = elements[elements.length - 1];
+				this.moveReadyPromptToBottom();
+			} else if (elements.includes(this.readyPrompt!)) {
+				this.readyPrompt = null;
+			}
 			this.updateScroll();
 			return;
 		}
@@ -1034,8 +1114,12 @@ export class BattleLog {
 			element.parentElement!.removeChild(element);
 		}
 		if (!htmlSrc) return;
-		if (forceAdd) {
+		if (forceAdd || this.scene) {
+			// Battle uhtml can arrive before the remaining end-of-game messages.
 			this.addDiv('notice uhtml-' + id, BattleLog.sanitizeHTML(htmlSrc));
+			if (isReadyPrompt) {
+				this.readyPrompt = this.innerElem.lastElementChild as HTMLDivElement;
+			}
 		} else {
 			this.prependDiv('notice uhtml-' + id, BattleLog.sanitizeHTML(htmlSrc));
 		}
@@ -1193,6 +1277,13 @@ export class BattleLog {
 	}
 
 	static usernameColor(name: ID) {
+		const color = this.defaultUsernameColor(name);
+		// Per-user variables also update already-rendered messages. Replays and
+		// the legacy client retain their normal colors.
+		return window.PS ? `var(--username-color-${toID(name)}, ${color})` : color;
+	}
+
+	static defaultUsernameColor(name: ID) {
 		if (this.colorCache[name]) return this.colorCache[name];
 		let hash;
 		if (Config.customcolors[name]) {
