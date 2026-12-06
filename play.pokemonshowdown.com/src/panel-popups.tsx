@@ -3,7 +3,7 @@ import { toID, toRoomid, toUserid, Dex, PSUtils, TL } from "./battle-dex";
 import type { ID } from "./battle-dex-data";
 import { BattleLog } from "./battle-log";
 import { PSLoginServer } from "./client-connection";
-import { PSBackground } from "./client-core";
+import { PSBackground, PSFont } from "./client-core";
 import {
 	PS, PSRoom, Config, type PSRoomFocusOptions, type RoomOptions, type PSLoginState, type RoomID,
 	type TimestampOptions, type BattleLayoutPreference, VERTICAL_HEADER_WIDTH,
@@ -12,6 +12,10 @@ import { type BattleRoom } from "./panel-battle";
 import { ChatUserList, PSTextarea, type ChatRoom } from "./panel-chat";
 import { PSRoomPanel, PSPanelWrapper, PSView } from "./panels";
 import { PSHeader } from "./panel-topbar";
+
+declare function isPokebinLoggedIn(): boolean;
+declare function connectPokebin(): Promise<string | null>;
+declare function clearPokebinAuth(): void;
 
 const WARNING_SECONDS = 5;
 // a function because it's evaluated before translations have loaded
@@ -598,13 +602,35 @@ class VolumePanel extends PSRoomPanel {
 }
 
 class OptionsPanel extends PSRoomPanel {
+	declare state: { pokebinConnected: boolean, fontError?: string };
 	static readonly id = 'options';
 	static readonly routes = ['options'];
 	static readonly location = 'modal-popup';
 
+	uploadFont = (ev: Event) => {
+		const input = ev.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		if (!file) return;
+		PSFont.set(file).then(
+			() => this.setState({ fontError: undefined }),
+			(err: Error) => this.setState({ fontError: err.message })
+		);
+		input.value = '';
+	};
+	changeFontSize = (ev: Event) => {
+		PSFont.setSize(parseInt((ev.currentTarget as HTMLInputElement).value));
+		this.forceUpdate();
+	};
+	resetFont = () => {
+		PSFont.reset();
+		PSFont.setSize(100);
+		this.setState({ fontError: undefined });
+	};
+
 	handleResize = () => this.forceUpdate();
 	override componentDidMount() {
 		super.componentDidMount();
+		this.state = { pokebinConnected: isPokebinLoggedIn() };
 		window.addEventListener('resize', this.handleResize);
 		this.subscribeTo(PS.user);
 		PS.mainmenu.makeQuery('userdetails', PS.user.userid).then(() => this.forceUpdate());
@@ -636,6 +662,16 @@ class OptionsPanel extends PSRoomPanel {
 		super.componentDidUpdate();
 		this.loadAltLanguage();
 	}
+	setUsernameColor = (e: Event) => {
+		const color = (e.currentTarget as HTMLInputElement).value;
+		if (!/^#[0-9a-f]{6}$/i.test(color)) return;
+		PS.prefs.set('usernamecolor', color);
+		this.forceUpdate();
+	};
+	resetUsernameColor = () => {
+		PS.prefs.set('usernamecolor', null);
+		this.forceUpdate();
+	};
 	setTheme = (e: Event) => {
 		const theme = (e.currentTarget as HTMLSelectElement).value as 'light' | 'dark' | 'system';
 		PS.prefs.set('theme', theme);
@@ -708,9 +744,27 @@ class OptionsPanel extends PSRoomPanel {
 		case 'noselfhighlight':
 		case 'leavePopupRoom':
 		case 'inchatpm':
+		case 'customtheme':
 			PS.prefs.set(setting, value);
 			break;
 		}
+	};
+
+	connectPokeBin = () => {
+		void connectPokebin().then(token => {
+			if (token) {
+				this.setState({ pokebinConnected: true });
+			} else {
+				PS.alert('PokeBin connection was cancelled or failed.');
+			}
+		}).catch(error => {
+			console.error(error);
+			PS.alert('PokeBin connection failed. Please try again.');
+		});
+	};
+	disconnectPokeBin = () => {
+		clearPokebinAuth();
+		this.setState({ pokebinConnected: false });
 	};
 
 	override render() {
@@ -733,17 +787,35 @@ class OptionsPanel extends PSRoomPanel {
 					class="trainersprite yours" width="40" height="40" style={{ float: 'left', marginLeft: '-50px' }}
 					src={Dex.resolveAvatar(`${PS.user.avatar}`)} data-href="avatars"
 				/> {}
-				<strong>{PS.user.name}</strong>
+				<strong style={{ color: BattleLog.usernameColor(PS.user.userid) }}>{PS.user.name}</strong>
 				<StatusEditor />
 			</p>
 
 			<p style="clear:both">
 				<button class="button" data-href="avatars">{TL`[Avatar...]`}</button>
 			</p>
+			<p>
+				<label>Username color: <input
+					type="color" name="usernamecolor" onInput={this.setUsernameColor}
+					value={PS.prefs.usernamecolor || BattleLog.defaultUsernameColor(PS.user.userid)}
+				/></label> {}
+				<button class="button" onClick={this.resetUsernameColor} disabled={!PS.prefs.usernamecolor}>
+					Reset
+				</button>
+				<br /><small>Only you see this color. Saved in this browser.</small>
+			</p>
 
 			{PS.user.named && (PS.user.registered?.userid === PS.user.userid ?
 				<button className="button" data-href="changepassword">{TL`[Password...]`}</button> :
 				<button className="button" data-href="register">{TL`[Register]`}</button>)}
+
+			<p style="clear:both">
+				{(this.state.pokebinConnected || isPokebinLoggedIn()) ? (
+					<button class="button" onClick={this.disconnectPokeBin}>Disconnect PokeBin</button>
+				) : (
+					<button class="button" onClick={this.connectPokeBin}>Connect PokeBin</button>
+				)}
+			</p>
 
 			<hr />
 			<h3>{TL`General`}</h3>
@@ -814,6 +886,22 @@ class OptionsPanel extends PSRoomPanel {
 					name="noanim" checked={PS.prefs.noanim || false} type="checkbox" onChange={this.handleOnChange}
 				/> {TL`Disable animations`}</label>
 			</p>
+			<p>
+				<label class="checkbox"> <input
+					name="customtheme" checked={PS.prefs.customtheme || false} type="checkbox" onChange={this.handleOnChange}
+				/> Custom theme (style/custom-theme.css)</label>
+			</p>
+			{PS.prefs.customtheme && <p>
+				<label class="optlabel">Custom font: <input
+					name="customfont" type="file" accept=".woff2,.woff,.ttf,.otf" onChange={this.uploadFont}
+				/></label> {}
+				<button class="button" onClick={this.resetFont}>Reset font</button> {}
+				<label class="optlabel">Font size: <input
+					name="customfontsize" type="range" min="50" max="200" step="5"
+					value={PSFont.getSize()} onInput={this.changeFontSize}
+				/> {PSFont.getSize()}%</label>
+				{this.state.fontError && <span class="error"> {this.state.fontError}</span>}
+			</p>}
 			<p>
 				<label class="checkbox"><input
 					name="bwgfx" checked={PS.prefs.bwgfx || false} type="checkbox" onChange={this.handleOnChange}
@@ -1197,7 +1285,7 @@ class ChangePasswordPanel extends PSRoomPanel {
 
 		return <PSPanelWrapper room={room} width={280}><div class="pad">
 			<form onSubmit={this.handleChangePassword}>
-				{ !!this.state.errorMsg?.length && <p>
+				{!!this.state.errorMsg?.length && <p>
 					<b class="message-error"> {this.state.errorMsg}</b>
 				</p> }
 				<p>{TL`Change your password:`}</p>
@@ -1294,7 +1382,7 @@ class RegisterPanel extends PSRoomPanel {
 
 		return <PSPanelWrapper room={room} width={280}><div class="pad">
 			<form onSubmit={this.handleRegisterUser}>
-				{ !!this.state.errorMsg?.length && <p>
+				{!!this.state.errorMsg?.length && <p>
 					<b class="message-error"> {this.state.errorMsg}</b>
 				</p> }
 				<p>{TL`Register your account:`}</p>
@@ -1686,6 +1774,10 @@ class BattleOptionsPanel extends PSRoomPanel {
 			}
 			break;
 		}
+		case 'autosavereplay': {
+			PS.prefs.set('autosavereplay', value);
+			break;
+		}
 		case 'autohardcore': {
 			PS.prefs.set('autohardcore', value);
 			if (room?.battle) {
@@ -1857,6 +1949,14 @@ class BattleOptionsPanel extends PSRoomPanel {
 						name="autotimer" checked={PS.prefs.autotimer || false}
 						type="checkbox" onChange={this.handleAllSettings}
 					/> {TL`Automatically start timer`}
+				</label>
+			</p>
+			<p>
+				<label class="checkbox">
+					<input
+						name="autosavereplay" checked={PS.prefs.autosavereplay || false}
+						type="checkbox" onChange={this.handleAllSettings}
+					/> Automatically save replays
 				</label>
 			</p>
 			<p>

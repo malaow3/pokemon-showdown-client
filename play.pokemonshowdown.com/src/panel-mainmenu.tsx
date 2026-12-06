@@ -110,6 +110,10 @@ export class MainMenuRoom extends PSRoom {
 		this.teamSent = search.format;
 		const privacy = this.adjustPrivacy();
 		PS.send(`/utm ${search.packedTeam}`);
+		const serverAllowsBots = PS.prefs.serversettings.allowLadderBots;
+		if (serverAllowsBots !== undefined && serverAllowsBots !== PS.prefs.allowLadderBots) {
+			PS.send(PS.prefs.allowLadderBots ? '/noreply /allowbots' : '/noreply /blockbots');
+		}
 		PS.send(`${privacy}/search ${search.format}`);
 	};
 	override handleLine(args: Args): boolean {
@@ -500,6 +504,33 @@ export class MainMenuRoom extends PSRoom {
 				}
 			}
 			break;
+		case 'savereplay': {
+			const replayid = response.id;
+			const serverid = Config.server.id && toID(Config.server.id.split(':')[0]);
+			const fullReplayId = (serverid && serverid !== 'showdown') ? `${serverid}-${replayid}` : replayid;
+			PSLoginServer.rawQuery('uploadreplay', {
+				log: response.log,
+				serverid: serverid || '',
+				password: response.password || '',
+				id: fullReplayId,
+			}).then(result => {
+				if (response.silent) return;
+				if (!result) return;
+				const parts = result.split(':');
+				if (parts[0] === 'success') {
+					PS.alert(`Replay saved! https://${Config.routes.replays}/${parts[1] || fullReplayId}`);
+				} else if (result === 'hash mismatch') {
+					PS.alert("Someone else is already uploading a replay of this battle. Try again in five seconds.");
+				} else if (result === 'not found') {
+					PS.alert("This server isn't registered, and doesn't support uploading replays.");
+				} else if (result === 'invalid id') {
+					PS.alert("This server is using invalid battle IDs, so this replay can't be uploaded.");
+				} else {
+					PS.alert(`Error while uploading replay: ${result}`);
+				}
+			});
+			break;
+		}
 		}
 		for (const callback of this.listeners[fullid] || []) callback(response);
 		delete this.listeners[fullid];
@@ -567,6 +598,23 @@ class MainMenuPanel extends PSRoomPanel<MainMenuRoom> {
 		this.subscribeTo(PSBackground);
 		Config.includes?.htmlDidMount?.();
 	}
+	static getClassicClientURL() {
+		const location = window.location;
+		const isLocalTestServer = /^(?:localhost|127\.0\.0\.1)$/.test(location.hostname) || !!location.port;
+		let path = location.pathname;
+		if (path.endsWith('/testclient-beta.html')) {
+			path = path.replace(/testclient-beta\.html$/, 'testclient.html');
+		} else if (isLocalTestServer) {
+			path = '/classic';
+		} else if (path === '/beta') {
+			path = '/';
+		} else if (path.startsWith('/beta/')) {
+			path = path.slice(5);
+		} else {
+			path = '/';
+		}
+		return `${location.protocol}//${location.host}${path}${location.search}${location.hash}`;
+	}
 	override focus(options?: PSRoomFocusOptions) {
 		if (!options?.preventScroll) PSView.scrollToRoom();
 		if (PSView.hasTapped) return;
@@ -581,6 +629,11 @@ class MainMenuPanel extends PSRoomPanel<MainMenuRoom> {
 			return;
 		}
 		PS.mainmenu.startSearch(format, team, ev.target as HTMLElement);
+	};
+	switchToClassicClient = (ev: Event) => {
+		ev.preventDefault();
+		ev.stopPropagation();
+		window.location.href = MainMenuPanel.getClassicClientURL();
 	};
 	handleDragStart = (e: DragEvent) => {
 		const room = PS.getRoom(e.currentTarget);
@@ -627,8 +680,8 @@ class MainMenuPanel extends PSRoomPanel<MainMenuRoom> {
 		}
 	};
 	handleSearchPrefs = (ev: Event) => {
-		// const setting = (ev.currentTarget as HTMLInputElement).name;
 		const value = (ev.currentTarget as HTMLInputElement).checked;
+		PS.prefs.set('allowLadderBots', value);
 		PS.prefs.set('serversettings', { ...PS.prefs.serversettings, allowLadderBots: value });
 		PS.send(value ? `/noreply /allowbots` : `/noreply /blockbots`);
 	};
@@ -711,7 +764,7 @@ class MainMenuPanel extends PSRoomPanel<MainMenuRoom> {
 			<p>
 				<label class="checkbox" title={TL`Battles against bots will be unrated.`}>
 					<input
-						name="allowbots" checked={PS.prefs.serversettings.allowLadderBots || false}
+						name="allowbots" checked={PS.prefs.allowLadderBots}
 						type="checkbox" onChange={this.handleSearchPrefs}
 					/> {TL`Allow matching into bots`}
 				</label>
@@ -787,6 +840,9 @@ class MainMenuPanel extends PSRoomPanel<MainMenuRoom> {
 						<p><a class={"mainmenu5 mainmenu" + onlineButton} href="users">{TL`Find a user`}</a></p>
 						<p><a class={"mainmenu6 mainmenu" + onlineButton} href="view-friends-all">{TL`Friends`}</a></p>
 						<p><a class={"mainmenu7 mainmenu" + onlineButton} href="resources">{TL`Info & Resources`}</a></p>
+						<p><button class="mainmenu7 mainmenu button" type="button" onClick={this.switchToClassicClient}>
+							Swap to Classic client
+						</button></p>
 					</div>
 				</div>
 				<div class="mainmenu-right" style={{ display: PS.leftPanelWidth ? 'none' : 'block' }}>
@@ -1016,8 +1072,7 @@ export class TeamForm extends preact.Component<{
 			customRules.push('Item Clause = 1');
 		}
 		format = this.addCustomRules(format, customRules);
-		PS.teams.loadTeam(team).then(success => {
-			if (!success) return;
+		PS.teams.loadTeam(team).then(() => {
 			(validate === 'validate' ? this.props.onValidate : this.props.onSubmit)?.(ev, format, team);
 		});
 	};

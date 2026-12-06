@@ -17,7 +17,170 @@ import { BattleStatGuesser, BattleStatOptimizer, BattleTooltips } from "./battle
 import { PSModel } from "./client-core";
 import { Net, PSLoginServer } from "./client-connection";
 import { PSIcon, PSView } from "./panels";
+import type { PokebinOwnedPaste } from './pokebin-auth';
+// PokeBin auth helpers are loaded globally via js/pokebin-auth.js (see index-new.html)
+declare function isPokebinLoggedIn(): boolean;
+declare function connectPokebin(): Promise<string | null>;
+declare function clearPokebinAuth(): void;
+declare function uploadPokebinAuthenticated(
+	encodedData: string | Uint8Array, visibility?: string
+): Promise<string | null>;
+declare function getPokebinBase(): string;
+declare function getPokebinOwnedPastes(): Promise<PokebinOwnedPaste[]>;
+declare function getPokebinPaste(uuid: string): Promise<any>;
 
+// Pokebin WASM decryption support
+interface PokebinWasmExports {
+	init(seed: number): void;
+	memory: WebAssembly.Memory;
+	allocUint8(length: number): number;
+	encryptMessage(buffer_ptr: number, passphrase_len: number, message_len: number): boolean;
+	decryptMessage(buffer_ptr: number, passphrase_len: number, encrypted_len: number): boolean;
+	resetArena(): void;
+	getResultPtr(): number;
+	getResultLen(): number;
+	packPaste?(...args: number[]): boolean;
+}
+
+let pokebinWasm: PokebinWasmExports | null = null;
+let pokebinWasmPromise: Promise<PokebinWasmExports | null> | null = null;
+
+async function loadPokebinWasm(): Promise<PokebinWasmExports | null> {
+	if (pokebinWasm) return pokebinWasm;
+	if (pokebinWasmPromise) return pokebinWasmPromise;
+	pokebinWasmPromise = (async () => {
+		try {
+			let memory: WebAssembly.Memory = null!;
+			const wasmModule = await WebAssembly.instantiateStreaming(
+				fetch(`${getPokebinBase()}/wasm`),
+				{
+					env: {
+						_throwError(pointer: number, length: number) {
+							const slice = new Uint8Array(memory.buffer, pointer, length);
+							throw new Error(new TextDecoder().decode(slice));
+						},
+						_consoleLog(pointer: number, length: number) {
+							const slice = new Uint8Array(memory.buffer, pointer, length);
+							console.log(new TextDecoder().decode(slice));
+						},
+					},
+				}
+			);
+			const exports = wasmModule.instance.exports as unknown as PokebinWasmExports;
+			memory = exports.memory;
+			// WASM expects a BigInt seed but our tsconfig lib doesn't include BigInt types
+			exports.init((globalThis as any).BigInt(Date.now()));
+			pokebinWasm = exports;
+			return pokebinWasm;
+		} catch (e) {
+			console.error('Failed to load pokebin WASM:', e);
+			pokebinWasmPromise = null;
+			return null;
+		}
+	})();
+	return pokebinWasmPromise;
+}
+
+function pokebinDecrypt(encrypted: string, passphrase: string): string | null {
+	if (!pokebinWasm) return null;
+	const exports = pokebinWasm;
+	const passphraseBytes = new TextEncoder().encode(passphrase);
+	const encryptedBytes = new TextEncoder().encode(encrypted);
+	const passphraseLen = passphraseBytes.length;
+	const encryptedLen = encryptedBytes.length;
+
+	const bufferPtr = exports.allocUint8(passphraseLen + encryptedLen);
+	if (!bufferPtr) {
+		exports.resetArena();
+		return null;
+	}
+
+	let memoryView = new Uint8Array(exports.memory.buffer);
+
+	for (let i = 0; i < passphraseLen; i++) {
+		memoryView[bufferPtr + i] = passphraseBytes[i];
+	}
+	for (let i = 0; i < encryptedLen; i++) {
+		memoryView[bufferPtr + passphraseLen + i] = encryptedBytes[i];
+	}
+
+	const success = exports.decryptMessage(bufferPtr, passphraseLen, encryptedLen);
+	if (!success) {
+		exports.resetArena();
+		return null;
+	}
+
+	const resultPtr = exports.getResultPtr();
+	const resultLen = exports.getResultLen();
+	if (!resultPtr || !resultLen) {
+		exports.resetArena();
+		return null;
+	}
+
+	memoryView = new Uint8Array(exports.memory.buffer);
+	const result = new TextDecoder().decode(memoryView.slice(resultPtr, resultPtr + resultLen));
+	exports.resetArena();
+	return result;
+}
+
+function pokebinEncrypt(message: string, passphrase: string): string | null {
+	if (!pokebinWasm) return null;
+	const exports = pokebinWasm;
+	const passphraseBytes = new TextEncoder().encode(passphrase);
+	const messageBytes = new TextEncoder().encode(message);
+	const passphraseLen = passphraseBytes.length;
+	const messageLen = messageBytes.length;
+
+	const bufferPtr = exports.allocUint8(passphraseLen + messageLen);
+	if (!bufferPtr) {
+		exports.resetArena();
+		return null;
+	}
+
+	let memoryView = new Uint8Array(exports.memory.buffer);
+
+	for (let i = 0; i < passphraseLen; i++) {
+		memoryView[bufferPtr + i] = passphraseBytes[i];
+	}
+	for (let i = 0; i < messageLen; i++) {
+		memoryView[bufferPtr + passphraseLen + i] = messageBytes[i];
+	}
+
+	const success = exports.encryptMessage(bufferPtr, passphraseLen, messageLen);
+	if (!success) {
+		exports.resetArena();
+		return null;
+	}
+
+	const resultPtr = exports.getResultPtr();
+	const resultLen = exports.getResultLen();
+	if (!resultPtr || !resultLen) {
+		exports.resetArena();
+		return null;
+	}
+
+	memoryView = new Uint8Array(exports.memory.buffer);
+	const result = new TextDecoder().decode(memoryView.slice(resultPtr, resultPtr + resultLen));
+	exports.resetArena();
+	return result;
+}
+
+function unpackPokebinPaste(response: any): { encrypted: boolean, payload: any } {
+	let value = response;
+	for (let i = 0; i < 4; i++) {
+		if (!value || typeof value !== 'object') break;
+		if (value.encrypted) return { encrypted: true, payload: value.data };
+		if (!value.data || typeof value.data !== 'object' || 'content' in value.data) {
+			return { encrypted: false, payload: value.data ?? value };
+		}
+		value = value.data;
+	}
+	return { encrypted: false, payload: value };
+}
+
+function utf8ToBase64(str: string): string {
+	return btoa(String.fromCharCode(...new TextEncoder().encode(str)));
+}
 type InnerFocusType = 'pokemon' | 'ability' | 'item' | 'move' | 'stats' | 'details' | 'import';
 type TeamEditorMode = 'form' | 'import';
 
@@ -1138,7 +1301,19 @@ class TeamTextbox extends preact.Component<{
 }> {
 	override state = {
 		copyButtonUsed: undefined as number | undefined,
+		pokebinPastes: [] as PokebinOwnedPaste[],
+		pokebinSelection: '',
+		pokebinError: '',
+		pokebinLoading: false,
+		pokebinModal: false,
+		pokebinPreview: [] as Dex.PokemonSet[],
+		pokebinPreviewLoading: false,
 	};
+	OTS_export = false;
+	removeAuthor = false;
+	pokebinPassword = '';
+	pokebinVisibility: 'private' | 'public' = 'private';
+	pokebinConnected = isPokebinLoggedIn();
 	static EMPTY_PROMISE = Promise.resolve(null);
 	editor!: TeamEditorState;
 	setInfo: {
@@ -1281,6 +1456,81 @@ class TeamTextbox extends preact.Component<{
 		const current = this.textbox.selectionEnd;
 		const lineStart = this.textbox.value.lastIndexOf('\n', current) + 1;
 		const value = this.textbox.value.slice(lineStart, current);
+
+		const pokebinMatch = /^https?:\/\/([^/]+)\/([a-z0-9]+)(?:\/.*)?$/.exec(value);
+		const pokebin = pokebinMatch?.[1] === new URL(getPokebinBase()).host ? pokebinMatch[2] : undefined;
+		if (pokebin) {
+			this.editor.fetching = true;
+			Net(`${getPokebinBase()}/${pokebin}/json`).get().then(json => {
+				const data = JSON.parse(json);
+				if (!data.encrypted) {
+					const paste = data.data;
+					const pasteTxt = paste.content.replace(/\r\n/g, '\n');
+					if (this.textbox) {
+						// make sure it's still there:
+						const valueIndex = this.textbox.value.indexOf(value);
+						this.replace(paste.content.replace(/\r\n/g, '\n'), valueIndex, valueIndex + value.length);
+					} else {
+						this.editor.import(pasteTxt);
+						this.props.onChange?.();
+					}
+					const format = paste.format;
+					if (format) {
+						this.editor.setFormat(format);
+					}
+					const title = paste.title as string;
+					if (title && !title.startsWith('Untitled')) {
+						this.editor.team.name = title.replace(/[|\\/]/g, '');
+					}
+					this.editor.fetching = false;
+					this.props.onUpdate?.();
+				} else {
+					this.editor.fetching = false;
+					const encryptedData = data.data;
+					PS.prompt("Enter password for encrypted PokeBin team:", {
+						type: 'password',
+						okButton: 'Decrypt',
+					}).then(async password => {
+						if (!password) return;
+						const wasm = await loadPokebinWasm();
+						if (!wasm) {
+							PS.alert("Failed to load decryption module.");
+							return;
+						}
+						const decrypted = pokebinDecrypt(encryptedData, password);
+						if (!decrypted) {
+							PS.alert("Incorrect password.");
+							return;
+						}
+						let paste;
+						try {
+							paste = JSON.parse(decrypted);
+						} catch {
+							PS.alert("Failed to decrypt team.");
+							return;
+						}
+						const pasteTxt = paste.content.replace(/\r\n/g, '\n');
+						if (this.textbox) {
+							const valueIndex = this.textbox.value.indexOf(value);
+							this.replace(pasteTxt, valueIndex, valueIndex + value.length);
+						} else {
+							this.editor.import(pasteTxt);
+							this.props.onChange?.();
+						}
+						const format = paste.format;
+						if (format) {
+							this.editor.setFormat(format);
+						}
+						const title = paste.title as string;
+						if (title && !title.startsWith('Untitled')) {
+							this.editor.team.name = title.replace(/[|\\/]/g, '');
+						}
+						this.props.onUpdate?.();
+					});
+				}
+			});
+			return true;
+		}
 
 		const pokepaste = /^https?:\/\/pokepast.es\/([a-z0-9]+)(?:\/.*)?$/.exec(value)?.[1];
 		if (pokepaste) {
@@ -1834,6 +2084,145 @@ class TeamTextbox extends preact.Component<{
 	bottomY() {
 		return this.setInfo[this.setInfo.length - 1]?.bottomY ?? 8;
 	}
+	getPokebinPayload(): string {
+		const editor = this.editor;
+		let sets = editor.sets;
+
+		if (this.OTS_export) {
+			sets = sets.map(set => {
+				const otsSet: Dex.PokemonSet = {
+					species: set.species,
+					moves: set.moves,
+				};
+				if (set.name) otsSet.name = set.name;
+				if (set.item) otsSet.item = set.item;
+				if (set.ability) otsSet.ability = set.ability;
+				if (set.gender) otsSet.gender = set.gender;
+				if (set.level) otsSet.level = set.level;
+				if (set.shiny) otsSet.shiny = set.shiny;
+				if (set.teraType) otsSet.teraType = set.teraType;
+				if (set.gigantamax) otsSet.gigantamax = set.gigantamax;
+				if (set.dynamaxLevel) otsSet.dynamaxLevel = set.dynamaxLevel;
+				if (set.pokeball) otsSet.pokeball = set.pokeball;
+				if (set.hpType) otsSet.hpType = set.hpType;
+				if (typeof set.happiness === 'number') otsSet.happiness = set.happiness;
+				return otsSet;
+			});
+		}
+
+		const content = Teams.export(sets, editor.dex).trim();
+		const baseData = {
+			title: editor.team.name || 'Untitled',
+			author: this.removeAuthor ? '' : (PS.user?.name || ''),
+			notes: '',
+			format: editor.format.id || '',
+			rental: '',
+			content,
+		};
+
+		let formData: { encrypted: boolean, data: typeof baseData | string };
+
+		if (this.pokebinPassword) {
+			const encrypted = pokebinEncrypt(JSON.stringify(baseData), this.pokebinPassword);
+			if (!encrypted) {
+				throw new Error("Encryption failed");
+			}
+			formData = { encrypted: true, data: encrypted };
+		} else {
+			formData = { encrypted: false, data: baseData };
+		}
+
+		return utf8ToBase64(JSON.stringify(formData));
+	}
+	uploadToPokebin = async () => {
+		if (this.pokebinPassword) {
+			const wasm = await loadPokebinWasm();
+			if (!wasm) {
+				PS.alert("Failed to load encryption module.");
+				return;
+			}
+		}
+
+		let encoded: string;
+		try {
+			encoded = this.getPokebinPayload();
+		} catch {
+			PS.alert("Failed to prepare upload.");
+			return;
+		}
+
+		// If connected to PokeBin, use authenticated API so the paste is owned by the account.
+		if (this.pokebinConnected || isPokebinLoggedIn()) {
+			try {
+				let payload: string | Uint8Array = encoded;
+				if (!this.pokebinPassword) {
+					const wasm = await loadPokebinWasm();
+					if (wasm?.packPaste) {
+						const bytes = Uint8Array.from(atob(encoded), char => char.charCodeAt(0));
+						const data = JSON.parse(new TextDecoder().decode(bytes)).data;
+						const args: number[] = [];
+						try {
+							for (const field of ['title', 'author', 'notes', 'format', 'rental', 'content']) {
+								const fieldBytes = new TextEncoder().encode(String(data[field] ?? ''));
+								const ptr = wasm.allocUint8(Math.max(fieldBytes.length, 1));
+								new Uint8Array(wasm.memory.buffer, ptr, fieldBytes.length).set(fieldBytes);
+								args.push(ptr, fieldBytes.length);
+							}
+							if (!wasm.packPaste(...args, 0, 0, 0)) throw new Error('Failed to pack PokeBin paste');
+							payload = new Uint8Array(wasm.memory.buffer, wasm.getResultPtr(), wasm.getResultLen()).slice();
+						} finally {
+							wasm.resetArena();
+						}
+					}
+				}
+				const uuid = await uploadPokebinAuthenticated(payload, this.pokebinVisibility);
+				if (uuid) {
+					window.open(`${getPokebinBase()}/${uuid}`, '_blank');
+					return;
+				}
+			} catch (e) {
+				console.error(e);
+				PS.alert(String(e));
+				return;
+			}
+			// Never turn an account upload into an anonymous public upload.
+			this.pokebinConnected = isPokebinLoggedIn();
+			this.forceUpdate();
+			PS.alert('PokeBin authentication expired. Please reconnect and try again.');
+			return;
+		}
+
+		const form = document.createElement('form');
+		form.method = 'POST';
+		form.action = `${getPokebinBase()}/create`;
+		form.target = '_blank';
+
+		const input = document.createElement('input');
+		input.type = 'hidden';
+		input.name = 'data';
+		input.value = encoded;
+		form.appendChild(input);
+
+		document.body.appendChild(form);
+		form.submit();
+		document.body.removeChild(form);
+	};
+
+	connectPokebin = async () => {
+		const token = await connectPokebin();
+		if (token) {
+			this.pokebinConnected = true;
+			this.forceUpdate();
+		} else {
+			PS.alert("PokeBin sign-in was cancelled or failed.");
+		}
+	};
+
+	disconnectPokebin = () => {
+		clearPokebinAuth();
+		this.pokebinConnected = false;
+		this.forceUpdate();
+	};
 	copyAll = (ev: Event) => {
 		this.textbox.select();
 		document.execCommand('copy');
@@ -1850,6 +2239,51 @@ class TeamTextbox extends preact.Component<{
 		);
 		return <div class="team-pad">
 			<p>
+				<label>
+					<input
+						type="checkbox" checked={this.OTS_export} onChange={e => {
+							this.OTS_export = (e.target as HTMLInputElement).checked;
+							this.forceUpdate();
+						}}
+					/> OTS
+				</label>
+				<label style="margin-left: 20px">
+					<input
+						type="checkbox" checked={this.removeAuthor} onChange={e => {
+							this.removeAuthor = (e.target as HTMLInputElement).checked;
+							this.forceUpdate();
+						}}
+					/> Remove author
+				</label>
+				<label style="margin-left: 20px">
+					Password {}
+					<input
+						type="password" class="textbox" style="width: 120px"
+						value={this.pokebinPassword}
+						onInput={e => {
+							this.pokebinPassword = (e.target as HTMLInputElement).value;
+							this.forceUpdate();
+						}}
+						placeholder="Optional"
+					/>
+				</label>
+				<button style="margin-left: 20px" class="button" onClick={() => void this.uploadToPokebin()}>
+					Upload to PokeBin
+				</button>
+				{this.pokebinConnected && <label style="margin-left: 10px">
+					<select
+						class="button" style="padding: 2px 6px" value={this.pokebinVisibility}
+						onChange={e => {
+							this.pokebinVisibility = (e.target as HTMLSelectElement).value as 'private' | 'public';
+							this.forceUpdate();
+						}}
+					>
+						<option value="private">Private</option>
+						<option value="public">Public</option>
+					</select>
+				</label>}
+			</p>
+			<p>
 				<button class={`button ${this.state.copyButtonUsed ? 'cur' : ''}`} onClick={this.copyAll}>
 					{this.state.copyButtonUsed ? (
 						<><i class="fa fa-check" aria-hidden></i> {TL`Copied!`}</>
@@ -1858,6 +2292,12 @@ class TeamTextbox extends preact.Component<{
 					)}
 				</button>
 			</p>
+			{isPokebinLoggedIn() && <p>
+				<button class="button" onClick={() => void this.loadPokebinPastes()} disabled={this.state.pokebinLoading}>
+					{this.state.pokebinLoading ? 'Loading PokeBin pastes...' : 'Choose a PokeBin team to import'}
+				</button>
+				{this.state.pokebinError && <span class="message-error">{this.state.pokebinError}</span>}
+			</p>}
 			<div class="teameditor-text">
 				<textarea
 					class="textbox teamtextbox" style={`padding-left:${editor.narrow ? '50px' : '100px'}`}
@@ -1947,8 +2387,104 @@ class TeamTextbox extends preact.Component<{
 					)
 				)}
 			</div>
+			{this.state.pokebinModal && <div
+				class="ps-overlay" role="dialog" aria-modal="true" onClick={e => {
+					if (e.target === e.currentTarget) this.setState({ pokebinModal: false });
+				}}
+			>
+				<div class="ps-popup" style="max-width: 600px; padding: 12px">
+					<h2>Import a team from PokeBin</h2>
+					<div style="max-height: 45vh; overflow-y: auto">
+						{this.state.pokebinPastes.map(paste => <button
+							class="button" style="display:block;width:100%;text-align:left;margin:4px 0"
+							onClick={() => void this.previewPokebinPaste(paste.uuid)}
+						>
+							<strong>{paste.title || paste.uuid}</strong> — {paste.visibility} {paste.format && `— ${paste.format}`}<br />
+							<small>{new Date(paste.created_at).toLocaleString()} · {paste.uuid}</small>
+						</button>)}
+					</div>
+					{this.state.pokebinPreviewLoading ? <p>Loading team preview…</p> : this.state.pokebinPreview.length ? (
+						<div class="infobox">
+							<strong>Team preview</strong>
+							{this.state.pokebinPreview.map(set => <p>
+								<PSIcon pokemon={set.species} /> {set.name || set.species} — {set.moves.join(' / ')}
+							</p>)}
+						</div>
+					) : <p>Select a paste to preview. Password-protected teams show their title and metadata here.</p>}
+					{this.state.pokebinError && <p class="message-error">{this.state.pokebinError}</p>}
+					<button
+						class="button" onClick={() => void this.importPokebinPaste()} disabled={!this.state.pokebinSelection}
+					>Import selected team</button> {}
+					<button class="button" onClick={() => this.setState({ pokebinModal: false })}>Cancel</button>
+				</div>
+			</div>}
 		</div>;
 	}
+	loadPokebinPastes = async () => {
+		this.setState({ pokebinLoading: true, pokebinError: '' });
+		try {
+			const pastes = await getPokebinOwnedPastes();
+			this.loadedPokebinPaste = null;
+			this.setState({ pokebinPastes: pastes, pokebinSelection: '', pokebinLoading: false, pokebinModal: true });
+		} catch (e) {
+			this.setState({ pokebinError: (e as Error).message, pokebinLoading: false });
+		}
+	};
+	loadedPokebinPaste: { uuid: string, paste: any } | null = null;
+	getPokebinPasteData = async (uuid: string): Promise<any> => {
+		if (this.loadedPokebinPaste?.uuid === uuid) return this.loadedPokebinPaste.paste;
+		const response = await getPokebinPaste(uuid);
+		const unpacked = unpackPokebinPaste(response);
+		let paste = unpacked.payload;
+		if (unpacked.encrypted) {
+			const password = await PS.prompt('Enter password for encrypted PokeBin team:', {
+				type: 'password', okButton: 'Decrypt',
+			});
+			if (!password) return null;
+			const wasm = await loadPokebinWasm();
+			if (!wasm) throw new Error('Failed to load decryption module.');
+			const decrypted = pokebinDecrypt(unpacked.payload, password);
+			if (!decrypted) throw new Error('Incorrect password.');
+			try { paste = JSON.parse(decrypted); } catch { throw new Error('Failed to decrypt team.'); }
+		}
+		this.loadedPokebinPaste = { uuid, paste };
+		return paste;
+	};
+	previewPokebinPaste = async (uuid: string) => {
+		this.setState({ pokebinSelection: uuid, pokebinPreviewLoading: true, pokebinPreview: [], pokebinError: '' });
+		try {
+			const paste = await this.getPokebinPasteData(uuid);
+			if (this.state.pokebinSelection !== uuid) return;
+			const sets = paste?.content ? Teams.import(paste.content) : [];
+			this.setState({ pokebinPreview: sets, pokebinPreviewLoading: false });
+		} catch (e) {
+			if (this.state.pokebinSelection !== uuid) return;
+			this.setState({ pokebinError: (e as Error).message, pokebinPreviewLoading: false });
+		}
+	};
+	importPokebinPaste = async () => {
+		const uuid = this.state.pokebinSelection;
+		if (!uuid) return;
+		try {
+			const paste = await this.getPokebinPasteData(uuid);
+			if (!paste) return;
+			const content = paste?.content;
+			if (typeof content !== 'string') throw new Error('This paste does not contain team text.');
+			this.editor.import(content.replace(/\r\n/g, '\n'));
+			if (this.textbox) {
+				this.textbox.value = this.editor.export(true);
+				this.updateText();
+			}
+			if (paste.format) this.editor.setFormat(paste.format);
+			if (paste.title && !paste.title.startsWith('Untitled')) this.editor.team.name = paste.title.replace(/[|\\/]/g, '');
+			this.props.onChange?.();
+			this.props.onUpdate?.();
+			this.setState({ pokebinError: '', pokebinModal: false });
+		} catch (e) {
+			this.setState({ pokebinError: (e as Error).message });
+		}
+	};
+
 }
 
 class TeamEditorForm extends preact.Component<{
@@ -2046,11 +2582,11 @@ class TeamEditorForm extends preact.Component<{
 		}
 	}
 	getSetScrollParent(elem: HTMLElement) {
-		for (let parent = elem.parentElement; parent; parent = parent.parentElement) {
+		let parent = elem.parentElement;
+		while (parent) {
 			const style = getComputedStyle(parent);
-			if (!/(auto|scroll)/.test(style.overflowY)) continue;
-			if (parent.scrollHeight <= parent.clientHeight) continue;
-			return parent;
+			if (/(auto|scroll)/.test(style.overflowY) && parent.scrollHeight > parent.clientHeight) return parent;
+			parent = parent.parentElement;
 		}
 		return null;
 	}
@@ -2735,11 +3271,11 @@ class TeamEditorForm extends preact.Component<{
 		}
 	}
 	getScrollParent(elem: HTMLElement) {
-		for (let parent = elem.parentElement; parent; parent = parent.parentElement) {
+		let parent = elem.parentElement;
+		while (parent) {
 			const style = getComputedStyle(parent);
-			if (!/(auto|scroll)/.test(style.overflowY)) continue;
-			if (parent.scrollHeight <= parent.clientHeight) continue;
-			return parent;
+			if (/(auto|scroll)/.test(style.overflowY) && parent.scrollHeight > parent.clientHeight) return parent;
+			parent = parent.parentElement;
 		}
 		return null;
 	}

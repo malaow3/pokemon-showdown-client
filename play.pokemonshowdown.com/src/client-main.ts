@@ -59,6 +59,8 @@ export interface PSConfig {
 	translationCachebuster?: string;
 	whitelist?: string[];
 	testclient?: boolean;
+	/** URL to a login server proxy (for third-party hosted clients to avoid CORS issues) */
+	loginServerProxy?: string;
 }
 export declare const Config: PSConfig;
 
@@ -97,6 +99,10 @@ class PSPrefs extends PSStreamModel<string | null> {
 	 */
 	theme: 'light' | 'dark' | 'system' = 'light';
 	/**
+	 * Enables the optional user-supplied stylesheet at style/custom-theme.css.
+	 */
+	customtheme: boolean | null = null;
+	/**
 	 * Disables animated GIFs, but keeps other animations enabled.
 	 * Workaround for a Chrome 64 bug with GIFs.
 	 * true - Disable GIFs, will be automatically re-enabled if you
@@ -112,6 +118,8 @@ class PSPrefs extends PSStreamModel<string | null> {
 	nopastgens: boolean | null = null;
 
 	/* Chat Preferences */
+	/** Own username color, visible only in this browser. */
+	usernamecolor: string | null = null;
 	inchatpm: boolean | null = null;
 	noselfhighlight: boolean | null = null;
 	temporarynotifications: boolean | null = null;
@@ -131,6 +139,7 @@ class PSPrefs extends PSStreamModel<string | null> {
 	ignorespects: boolean | null = null;
 	ignoreopp: boolean | null = null;
 	autotimer: boolean | null = null;
+	autosavereplay: boolean | null = null;
 	autohardcore: boolean | null = null;
 	spectatefromstart: boolean | null = null;
 	battlelayout: BattleLayoutPreference | null = null;
@@ -192,6 +201,7 @@ class PSPrefs extends PSStreamModel<string | null> {
 	newsid = 0;
 
 	avatar: string | null = null;
+	allowLadderBots = false;
 	serversettings: {
 		blockPMs?: boolean | string,
 		blockChallenges?: boolean,
@@ -220,7 +230,7 @@ class PSPrefs extends PSStreamModel<string | null> {
 				this.storageEngine = 'localStorage';
 				this.load(JSON.parse(localStorage.getItem('showdown_prefs')!) || {}, true);
 			}
-		} catch {}
+		} catch { }
 	}
 	/**
 	 * Change a preference.
@@ -409,7 +419,7 @@ class PSTeams extends PSStreamModel<'team' | 'format'> {
 		super();
 		try {
 			this.unpackAll(localStorage.getItem('showdown_teams'));
-		} catch {}
+		} catch { }
 	}
 	teambuilderFormat(format: string): ID {
 		const ruleSepIndex = format.indexOf('@@@');
@@ -494,7 +504,7 @@ class PSTeams extends PSStreamModel<'team' | 'format'> {
 	save() {
 		try {
 			localStorage.setItem('showdown_teams', this.packAll(this.list));
-		} catch {}
+		} catch { }
 		this.update('team');
 	}
 	unpackLine(line: string): Team | null {
@@ -770,7 +780,7 @@ class PSUser extends PSStreamModel<PSLoginState | null> {
 					try {
 						// @ts-expect-error gapi included dynamically
 						gapi.auth2.getAuthInstance().signOut();
-					} catch {}
+					} catch { }
 				}
 				this.updateLogin({
 					name,
@@ -1144,7 +1154,7 @@ export class PSRoom extends PSStreamModel<Args | null> implements RoomOptions {
 						setTimeout(() => { desktopNotification?.close(); }, 5000);
 					}
 				}
-			} catch {}
+			} catch { }
 		}
 		if (options.noAutoDismiss && !options.id) {
 			throw new Error(`Must specify id for manual dismissing`);
@@ -1172,7 +1182,7 @@ export class PSRoom extends PSStreamModel<Args | null> implements RoomOptions {
 	dismissNotificationAt(i: number) {
 		try {
 			this.notifications[i].notification?.close();
-		} catch {}
+		} catch { }
 		this.notifications.splice(i, 1);
 	}
 	dismissNotification(id: string) {
@@ -3157,9 +3167,9 @@ export const PS = new class extends PSModel {
 				// the new Notification spec anyway.
 				window.webkitNotifications.requestPermission();
 			} else if (window.Notification) {
-				Notification.requestPermission?.(permission => {});
+				Notification.requestPermission?.(permission => { });
 			}
-		} catch {}
+		} catch { }
 	}
 	playNotificationSound() {
 		if (window.BattleSound && !this.prefs.mute) {
