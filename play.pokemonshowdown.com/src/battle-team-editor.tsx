@@ -23,7 +23,7 @@ declare function isPokebinLoggedIn(): boolean;
 declare function connectPokebin(): Promise<string | null>;
 declare function clearPokebinAuth(): void;
 declare function uploadPokebinAuthenticated(
-	encodedData: string | Uint8Array, visibility?: string
+	encodedData: string | Uint8Array, visibility?: 'private' | 'public'
 ): Promise<string | null>;
 declare function getPokebinBase(): string;
 declare function getPokebinOwnedPastes(): Promise<PokebinOwnedPaste[]>;
@@ -1312,7 +1312,7 @@ class TeamTextbox extends preact.Component<{
 	OTS_export = false;
 	removeAuthor = false;
 	pokebinPassword = '';
-	pokebinVisibility: 'private' | 'public' = 'private';
+	pokebinVisibility: 'private' | 'public' | 'anonymous' = 'private';
 	pokebinConnected = isPokebinLoggedIn();
 	static EMPTY_PROMISE = Promise.resolve(null);
 	editor!: TeamEditorState;
@@ -2151,8 +2151,8 @@ class TeamTextbox extends preact.Component<{
 			return;
 		}
 
-		// If connected to PokeBin, use authenticated API so the paste is owned by the account.
-		if (this.pokebinConnected || isPokebinLoggedIn()) {
+		// If connected to PokeBin and not uploading anonymously, use authenticated API so the paste is owned by the account.
+		if (this.pokebinVisibility !== 'anonymous' && (this.pokebinConnected || isPokebinLoggedIn())) {
 			try {
 				let payload: string | Uint8Array = encoded;
 				if (!this.pokebinPassword) {
@@ -2270,16 +2270,17 @@ class TeamTextbox extends preact.Component<{
 				<button style="margin-left: 20px" class="button" onClick={() => void this.uploadToPokebin()}>
 					Upload to PokeBin
 				</button>
-				{this.pokebinConnected && <label style="margin-left: 10px">
+				{(this.pokebinConnected || isPokebinLoggedIn()) && <label style="margin-left: 10px">
 					<select
 						class="button" style="padding: 2px 6px" value={this.pokebinVisibility}
 						onChange={e => {
-							this.pokebinVisibility = (e.target as HTMLSelectElement).value as 'private' | 'public';
+							this.pokebinVisibility = (e.target as HTMLSelectElement).value as 'private' | 'public' | 'anonymous';
 							this.forceUpdate();
 						}}
 					>
 						<option value="private">Private</option>
 						<option value="public">Public</option>
+						<option value="anonymous">Anonymous</option>
 					</select>
 				</label>}
 			</p>
