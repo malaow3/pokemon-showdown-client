@@ -14,12 +14,10 @@
  * @license MIT
  */
 
-import { Dex, toID } from "./battle-dex";
+import { Dex, toID } from "./battle-dex.ts";
+import type { ID } from "./utils.ts";
 
-/**
- * String that contains only lowercase alphanumeric characters.
- */
-export type ID = string & { __isID: true };
+export type { ID };
 
 export interface FormatData {
 	id: ID;
@@ -793,6 +791,8 @@ export const BattlePokemonIconIndexes: { [id: string]: number } = {
 	ramnarokradiant: 1560 + 79,
 	flox: 1560 + 80,
 	obliteryx: 1560 + 81,
+	scraptor: 1560 + 82,
+	mysteria: 1560 + 83,
 };
 
 export const BattlePokemonIconIndexesLeft: { [id: string]: number } = {

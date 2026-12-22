@@ -24,9 +24,10 @@ RewriteRule ^(.*)$ https://pokemonshowdown.com/$1 [R=301,NE,L]
 RewriteRule ^secure$ ./ [L,QSA]
 RewriteRule ^index\.php$ / [L]
 
-RewriteRule ^credits\.php$ /credits [L]
+RewriteRule ^(autodownload|credits|interstice|stats|whatismyip)\.php$ /$1 [L]
+RewriteRule ^autodownload([A-Za-z0-9-]+)$ /autodownload/$1 [L]
 RewriteRule ^userstats$ userstats.php [L,QSA]
-RewriteRule ^interstice$ interstice.php [L,QSA]
+RewriteRule ^resetpassword\.php$ /resetpassword/ [L]
 RewriteRule ^versions$ versions.php [L,QSA]
 RewriteRule ^(intro|news/version0\.9|news/june2013attack)\.php$ /$1 [L]
 RewriteRule ^news/index\.php$ /news/ [L]
@@ -40,7 +41,6 @@ RewriteRule ^users/(.*)\.json$ users.php?user=$1&json [L,QSA]
 RewriteRule ^users/(.*)/modlog$ usermodlog.php?user=$1 [L,QSA]
 RewriteRule ^users/(.*)$ users.php?user=$1 [L,QSA]
 RewriteRule ^usersearch/?$ usersearch.php [L,QSA]
-RewriteRule ^resetpassword/?(.*)$ resetpassword.php?token=$1 [L,QSA]
 RewriteRule ^damagecalc/wall\/?$ https://calc.pokemonshowdown.com/honkalculate.html?mode=all-vs-one [R=302,L,QSA]
 RewriteRule ^damagecalc/coverage\/?$ https://calc.pokemonshowdown.com/honkalculate.html?mode=one-vs-all [R=302,L,QSA]
 RewriteRule ^damagecalc\/(.*)$ https://calc.pokemonshowdown.com/$1 [R=302,L,QSA]
@@ -51,11 +51,10 @@ RewriteRule ^pages/[a-z0-9-]+\.md$ - [END]
 
 # RewriteRule ^battle-([A-Za-z0-9-]+)?$ /replay/$1 [R=302,L]
 
-RewriteRule ^autodownload\/?([A-Za-z0-9-]+)?$ autodownload.php?os=$1 [L,QSA]
-
-RewriteRule ^servers\/?$ servers/index.php [L,QSA]
-RewriteRule ^servers\/?([A-Za-z0-9-]+)?$ servers/server.php?id=$1 [L,QSA]
-RewriteRule ^servers\/([A-Za-z0-9-]+)\.json$ servers/server.php?id=$1&json [L,QSA]
+RewriteRule ^servers/index\.php$ /servers/ [L]
+RewriteCond %{QUERY_STRING} (?:^|&)id=([A-Za-z0-9-]+)(?:&|$)
+RewriteRule ^servers/server\.php$ /servers/%1 [L]
+RewriteRule ^servers([A-Za-z0-9-]+)$ /servers/$1 [L]
 
 # RewriteRule ^replay\/?search/?$ replay/search.php [L,QSA]
 # RewriteRule ^replay\/?([A-Za-z0-9-]+)$ replay/battle.php?name=$1 [L,QSA]
@@ -77,9 +76,6 @@ RewriteRule ^suggestions?\/?$ https://www.smogon.com/forums/forums/suggestions.5
 RewriteRule ^adminrequests?\/?$ https://www.smogon.com/forums/threads/names-rooms-and-servers-contacting-senior-staff.3538721/ [R=302,L]
 RewriteRule ^bugs?(reports?)?\/?$ https://www.smogon.com/forums/forums/876/ [R=302,L]
 RewriteRule ^faq\/?$ https://www.smogon.com/forums/posts/6774128/ [R=302,L]
-
-RewriteRule ^whatismyip$ whatismyip.php [L,QSA]
-RewriteRule ^stats$ stats.php [L,QSA]
 
 RewriteRule ^topsekritsim\.php$ /lobby [R=301,L]
 RewriteRule ^topsekrit3\.php$ /lobby [R=301,L]
@@ -144,16 +140,23 @@ DirectoryCheckHandler On
 RequestHeader set X-AstralHP-Document-Root "expr=%{DOCUMENT_ROOT}" env=ASTRALHP_PROXY
 
 # Headers for the proxy
-RequestHeader unset X-Forwarded-For env=ASTRALHP_PROXY
 RequestHeader unset X-Forwarded-Host env=ASTRALHP_PROXY
 RequestHeader set X-Forwarded-Proto "expr=%{REQUEST_SCHEME}" env=ASTRALHP_PROXY
 
 # Proxy dynamic AstralHP routes
+RewriteRule "^autodownload(?:/.*?)?/?$" "http://127.0.0.1:4321%{REQUEST_URI}" [E=ASTRALHP_PROXY:1,P,END,NE,NS]
+RewriteRule "^interstice/?$" "http://127.0.0.1:4321%{REQUEST_URI}" [E=ASTRALHP_PROXY:1,P,END,NE,NS]
 RewriteRule "^login/?$" "http://127.0.0.1:4321%{REQUEST_URI}" [E=ASTRALHP_PROXY:1,P,END,NE,NS]
 RewriteRule "^news/?$" "http://127.0.0.1:4321%{REQUEST_URI}" [E=ASTRALHP_PROXY:1,P,END,NE,NS]
 RewriteRule "^news\.json/?$" "http://127.0.0.1:4321%{REQUEST_URI}" [E=ASTRALHP_PROXY:1,P,END,NE,NS]
 RewriteRule "^news/[^/]+?/?$" "http://127.0.0.1:4321%{REQUEST_URI}" [E=ASTRALHP_PROXY:1,P,END,NE,NS]
 RewriteRule "^news/[^/]+?\.json/?$" "http://127.0.0.1:4321%{REQUEST_URI}" [E=ASTRALHP_PROXY:1,P,END,NE,NS]
+RewriteRule "^resetpassword(?:/.*?)?/?$" "http://127.0.0.1:4321%{REQUEST_URI}" [E=ASTRALHP_PROXY:1,P,END,NE,NS]
+RewriteRule "^servers/?$" "http://127.0.0.1:4321%{REQUEST_URI}" [E=ASTRALHP_PROXY:1,P,END,NE,NS]
 RewriteRule "^servers\.json/?$" "http://127.0.0.1:4321%{REQUEST_URI}" [E=ASTRALHP_PROXY:1,P,END,NE,NS]
+RewriteRule "^servers/[^/]+?/?$" "http://127.0.0.1:4321%{REQUEST_URI}" [E=ASTRALHP_PROXY:1,P,END,NE,NS]
+RewriteRule "^servers/[^/]+?\.json/?$" "http://127.0.0.1:4321%{REQUEST_URI}" [E=ASTRALHP_PROXY:1,P,END,NE,NS]
+RewriteRule "^stats/?$" "http://127.0.0.1:4321%{REQUEST_URI}" [E=ASTRALHP_PROXY:1,P,END,NE,NS]
+RewriteRule "^whatismyip/?$" "http://127.0.0.1:4321%{REQUEST_URI}" [E=ASTRALHP_PROXY:1,P,END,NE,NS]
 
 # ===== END ASTRALHP =====

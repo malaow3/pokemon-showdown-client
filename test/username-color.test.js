@@ -10,6 +10,8 @@ function loadLog(client = true) {
 		Config: {customcolors: {}},
 		MD5: name => createHash('md5').update(name).digest('hex'),
 		toID: name => name.toLowerCase().replace(/[^a-z0-9]/g, ''),
+		// battle-log fetches custom colors on load when window.PS is set
+		Net: () => ({get: () => Promise.resolve('{}')}),
 	});
 	vm.runInContext(fs.readFileSync(require.resolve('../play.pokemonshowdown.com/js/battle-log.js'), 'utf8'), context);
 	return context;

@@ -13,13 +13,13 @@
  * @license MIT
  */
 
-import type { Battle } from './battle';
-import type { BattleScene } from './battle-animations';
-import { Dex, TL, toID, toRoomid, toUserid, type ID } from './battle-dex';
-import { Teams } from './battle-teams';
-import { BattleTextParser, type Args, type KWArgs } from './battle-text-parser';
-import { Net } from './client-connection'; // optional
-import { Config } from './client-main';
+import type { Battle } from './battle.ts';
+import type { BattleScene } from './battle-animations.ts';
+import { Dex, TL, toID, toRoomid, toUserid, type ID } from './battle-dex.ts';
+import { Teams } from './battle-teams.ts';
+import { BattleTextParser, type Args, type KWArgs } from './battle-text-parser.ts';
+import { Net } from './utils.ts';
+import { Config } from './client-main.ts';
 
 // Caja
 declare const html4: any;
@@ -93,6 +93,19 @@ export class BattleLog {
 	onClick = (ev: Event) => {
 		let target = ev.target as HTMLElement | null;
 		while (target && target !== this.elem) {
+			if (target.tagName === 'BUTTON' && this.scene) {
+				const turn = target.getAttribute('data-ffto');
+				if (!turn) return;
+
+				ev.preventDefault();
+				ev.stopPropagation();
+				if (turn.startsWith('+') || turn.startsWith('-')) {
+					this.scene.battle.seekBy(Number(turn));
+				} else {
+					this.scene.battle.seekTurn(turn === 'end' ? Infinity : Number(turn));
+				}
+				return;
+			}
 			if (target.tagName === 'SUMMARY') {
 				if (window.getSelection?.()?.type === 'Range') {
 					// by default, selecting text will also expand/collapse details, which
@@ -131,12 +144,8 @@ export class BattleLog {
 		this.skippedLines = true;
 		const el = document.createElement('div');
 		el.className = 'chat';
-		el.innerHTML = `<button class="button earlier-button"><i class="fa fa-caret-up" aria-hidden="true"></i><br />${TL`[Earlier messages]`}</button>`;
-		const button = el.getElementsByTagName('button')[0];
-		button?.addEventListener?.('click', e => {
-			e.preventDefault();
-			this.scene?.battle.seekBy(-100);
-		});
+		el.innerHTML = `<button class="button earlier-button" data-ffto="-100">` +
+			`<i class="fa fa-caret-up" aria-hidden="true"></i><br />${TL`[Earlier messages]`}</button>`;
 		this.addNode(el);
 	}
 	static renderTimestamp(timestamp: number | null, showTimestamps?: 'minutes' | 'seconds' | null) {
@@ -472,14 +481,21 @@ export class BattleLog {
 			this.addDiv('', `<small>${TL.label(TL`Format`)}</small><br /><strong>` + BattleLog.escapeHTML(args[1]) + '</strong>');
 			break;
 
-		case 'turn':
+		case 'turn': {
 			const h2elem = document.createElement('h2');
 			h2elem.className = 'battle-history';
-			h2elem.innerHTML = BattleLog.escapeHTML(this.turnText(args[1]));
+			const turnText = this.turnText(args[1]);
+			if (this.scene && this.elem.classList && /^\d+$/.test(args[1])) {
+				h2elem.innerHTML = eHTML`<button type="button" hidden class="subtle turn-link" data-ffto="${args[1]}">` +
+					eHTML`${turnText}<i class="fa fa-history" aria-hidden="true"></i></button><span>${turnText}</span>`;
+			} else {
+				h2elem.innerHTML = BattleLog.escapeHTML(turnText);
+			}
 			if (this.battleParser) this.battleParser.curLineSection = 'break';
 			this.addSpacer();
 			this.addNode(h2elem);
 			break;
+		}
 
 		default:
 			if (this.addAFDMessage(args, kwArgs)) return;
@@ -1966,7 +1982,7 @@ export function eHTML(strings: TemplateStringsArray | string[], ...args: any) {
 	return buf;
 }
 
-if (window.Net) {
+if (window.PS) {
 	Net(`/config/colors.json?${Math.random()}`).get().then(response => {
 		const data = JSON.parse(response);
 		Object.assign(Config.customcolors, data);

@@ -12,11 +12,11 @@
 import preact from "../js/lib/preact";
 import {
 	Config, NARROW_MODE_HEADER_WIDTH, PS, type PSRoom, type RoomID, VERTICAL_HEADER_WIDTH,
-} from "./client-main";
-import { PSView } from "./panels";
-import type { Battle } from "./battle";
-import { Dex, TL } from "./battle-dex";
-import { BattleLog } from "./battle-log"; // optional
+} from "./client-main.ts";
+import { PSView } from "./panels.tsx";
+import type { Battle } from "./battle.ts";
+import { Dex, TL } from "./battle-dex.ts";
+import { BattleLog } from "./battle-log.ts"; // optional
 
 window.addEventListener('dragover', e => {
 	// this prevents the bounce-back animation
@@ -158,7 +158,7 @@ export class PSHeader extends preact.Component {
 			"role": "tab", "id": `roomtab-${id}`, "aria-selected": cur ? "true" : "false",
 		};
 		if (id === 'rooms') aria['aria-label'] = TL`[Join chat]`;
-		return <li class={id === '' ? 'home-li' : ''} key={id}>
+		return <li class={id === '' ? 'home-li' : ''} key={room.panelKey}>
 			<a
 				class={className} href={`/${id}`} draggable={true} title={hoverTitle || undefined}
 				onDragEnter={this.handleDragEnter} onDragStart={this.handleDragStart}

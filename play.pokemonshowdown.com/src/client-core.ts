@@ -2,10 +2,9 @@
  * Client core
  *
  * No dependencies.
- * Does three unrelated things:
- * 1. sets up polyfills where necessary
- * 2. sets up PS's model base classes
- * 3. sets up the model and view for PS's backgrounds
+ * Does two unrelated things:
+ * 1. sets up PS's model base classes
+ * 2. sets up the model and view for PS's backgrounds
  *
  * The background is mostly here so the new background can be loaded ASAP.
  *
@@ -13,7 +12,7 @@
  * @license AGPLv3
  */
 
-import { Config, PS } from "./client-main";
+import { Config, PS } from "./client-main.ts";
 declare const ColorThief: any;
 
 /**********************************************************************
@@ -349,7 +348,7 @@ export const PSFont = new class {
 	/** Font size as a percentage (50-200) of the custom theme's base size */
 	setSize(percent: number) {
 		percent = Math.min(200, Math.max(50, Math.round(percent) || 100));
-		document.documentElement.style.setProperty('--ps-font-scale', `${percent / 100}`);
+		document.documentElement.style?.setProperty('--ps-font-scale', `${percent / 100}`);
 		try {
 			if (percent === 100) {
 				localStorage.removeItem(this.SIZE_KEY);
@@ -360,7 +359,7 @@ export const PSFont = new class {
 	}
 
 	constructor() {
-		document.documentElement.style.setProperty('--ps-font-scale', `${this.getSize() / 100}`);
+		document.documentElement.style?.setProperty('--ps-font-scale', `${this.getSize() / 100}`);
 		try {
 			const dataUrl = localStorage.getItem(this.KEY);
 			if (dataUrl) this.apply(dataUrl).catch(() => {});

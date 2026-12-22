@@ -462,7 +462,6 @@
 		},
 		events: {
 			'change input[name=noanim]': 'setNoanim',
-			'change input[name=nogif]': 'setNogif',
 			'change input[name=bwgfx]': 'setBwgfx',
 			'change input[name=customtheme]': 'setCustomtheme',
 			'change input[name=customfont]': 'setCustomfont',
@@ -540,9 +539,6 @@
 			}
 			buf += '<p><label class="optlabel">Background: <button class="button" name="background">Change background</button></label></p>';
 			buf += '<p><label class="checkbox"><input type="checkbox" name="noanim"' + (Dex.prefs('noanim') ? ' checked' : '') + ' /> Disable animations</label></p>';
-			if (navigator.userAgent.includes(' Chrome/64.')) {
-				buf += '<p><label class="checkbox"><input type="checkbox" name="nogif"' + (Dex.prefs('nogif') ? ' checked' : '') + ' /> Disable GIFs for Chrome 64 bug</label></p>';
-			}
 			buf += '<p><label class="checkbox"><input type="checkbox" name="bwgfx"' + (Dex.prefs('bwgfx') ? ' checked' : '') + ' /> Use 2D sprites instead of 3D models</label></p>';
 			buf += '<p><label class="checkbox"><input type="checkbox" name="customtheme"' + (Dex.prefs('customtheme') ? ' checked' : '') + ' /> Custom theme (style/custom-theme.css)</label></p>';
 			if (Dex.prefs('customtheme')) {
@@ -626,11 +622,6 @@
 			var noanim = !!e.currentTarget.checked;
 			Storage.prefs('noanim', noanim);
 			Dex.loadSpriteData(noanim || Dex.prefs('bwgfx') ? 'bw' : 'xy');
-		},
-		setNogif: function (e) {
-			var nogif = !!e.currentTarget.checked;
-			Storage.prefs('nogif', nogif);
-			Dex.loadSpriteData(nogif || Dex.prefs('bwgfx') ? 'bw' : 'xy');
 		},
 		setTheme: function (e) {
 			var theme = e.currentTarget.value;

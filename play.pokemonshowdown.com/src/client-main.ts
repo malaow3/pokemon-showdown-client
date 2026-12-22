@@ -9,17 +9,17 @@
  * @license AGPLv3
  */
 
-import type { LoginFields } from '../../api/src/user';
-import { PSConnection, PSLoginServer } from './client-connection';
-import { PSLoginPopup } from './login-popup';
-import { PSModel, PSStreamModel } from './client-core';
-import type { PSRoomPanel, PSRouter } from './panels';
-import { ChatRoom } from './panel-chat';
-import type { MainMenuRoom } from './panel-mainmenu';
-import { Dex, TL, toID, type ID } from './battle-dex';
-import { BattleTextParser, type Args } from './battle-text-parser';
-import type { BattleRoom } from './panel-battle';
-import { Teams } from './battle-teams';
+import type { PasswordOrToken } from '../../lib/users.ts';
+import { PSConnection, PSLoginServer } from './client-connection.ts';
+import { PSLoginPopup } from './login-popup.ts';
+import { PSModel, PSStreamModel } from './client-core.ts';
+import type { PSRoomPanel, PSRouter } from './panels.tsx';
+import { ChatRoom } from './panel-chat.tsx';
+import type { MainMenuRoom } from './panel-mainmenu.tsx';
+import { Dex, TL, toID, type ID } from './battle-dex.ts';
+import { BattleTextParser, type Args } from './battle-text-parser.ts';
+import type { BattleRoom } from './panel-battle.tsx';
+import { Teams } from './battle-teams.ts';
 import type preact from '../js/lib/preact';
 declare const gapi: any;
 
@@ -105,22 +105,17 @@ class PSPrefs extends PSStreamModel<string | null> {
 	 * Enables the optional user-supplied stylesheet at style/custom-theme.css.
 	 */
 	customtheme: boolean | null = null;
-	/**
-	 * Disables animated GIFs, but keeps other animations enabled.
-	 * Workaround for a Chrome 64 bug with GIFs.
-	 * true - Disable GIFs, will be automatically re-enabled if you
-	 *   switch away from Chrome 64.
-	 * false - Enable GIFs all the time.
-	 * null - Enable GIFs only on Chrome 64.
-	 */
-	nogif: boolean | null = null;
 
 	/* Graphics Preferences */
 	noanim: boolean | null = null;
+	battlespeed: 'ultrafast' | 'off' | null = null;
+	/** Don't use GIFs in battles. */
+	nogif: boolean | null = null;
 	bwgfx: boolean | null = null;
 	nopastgens: boolean | null = null;
 
 	/* Chat Preferences */
+	formattextboxes: boolean | null = null;
 	/** Own username color, visible only in this browser. */
 	usernamecolor: string | null = null;
 	inchatpm: boolean | null = null;
@@ -239,6 +234,13 @@ class PSPrefs extends PSStreamModel<string | null> {
 	 * Change a preference.
 	 */
 	set<T extends keyof PSPrefs>(key: T, value: PSPrefs[T] | null) {
+		const splitNoAnim = this.noanim && (key === 'battlespeed' || key === 'nogif');
+		if (splitNoAnim) {
+			delete this.storage.noanim;
+			this.noanim = null;
+			this.storage.battlespeed = this.battlespeed = 'off';
+			this.storage.nogif = this.nogif = true;
+		}
 		if (value === null) {
 			delete this.storage[key];
 			(this as any)[key] = PSPrefsDefaults[key];
@@ -248,6 +250,9 @@ class PSPrefs extends PSStreamModel<string | null> {
 		}
 		this.update(key);
 		this.save();
+	}
+	getBattleSpeed() {
+		return this.noanim ? 'off' : this.battlespeed;
 	}
 
 	load(newPrefs: object, noSave?: boolean) {
@@ -289,16 +294,6 @@ class PSPrefs extends PSStreamModel<string | null> {
 		delete newPrefs['blockChallenges'];
 		delete newPrefs['language'];
 
-		const isChrome64 = navigator.userAgent.includes(' Chrome/64.');
-		if (newPrefs['nogif'] !== undefined) {
-			if (!isChrome64) {
-				delete newPrefs['nogif'];
-			}
-		} else if (isChrome64) {
-			newPrefs['nogif'] = true;
-			PS.alert('Your version of Chrome has a bug that makes animated GIFs freeze games sometimes, so certain animations have been disabled. Only some people have the problem, so you can experiment and enable them in the Options menu setting "Disable GIFs for Chrome 64 bug".');
-		}
-
 		const colorSchemeQuerySupported = window.matchMedia?.('(prefers-color-scheme: dark)').media !== 'not all';
 		if (newPrefs['theme'] === 'system' && !colorSchemeQuerySupported) {
 			newPrefs['theme'] = 'light';
@@ -339,26 +334,17 @@ class PSPrefs extends PSStreamModel<string | null> {
 		}
 	}
 	doAutojoin() {
-		let autojoin = PS.prefs.autojoin;
-		if (autojoin) {
-			if (typeof autojoin === 'string') {
-				autojoin = { showdown: autojoin };
-			}
-			let rooms = autojoin[PS.server.id] || '';
-			for (let title of rooms.split(",")) {
-				const id = /[^a-z0-9-]/.test(title) ? toID(title) as any as RoomID : title as RoomID;
-				PS.addRoom({ id, title, connected: 'pending', autofocus: false });
-			}
-			const cmd = `/autojoin ${rooms}`;
-			// Don't jam up the queue with duplicate autojoin requests.
-			// Sending multiple autojoins is a server error.
-			if (PS.connection?.queue.includes(cmd)) return;
-			PS.send(cmd);
-		}
+		const rooms = PS.setupAutojoinRooms();
+		// send even if `rooms` is empty, for server autojoins
+		const cmd = `/autojoin ${rooms}`;
+		// Don't jam up the queue with duplicate autojoin requests.
+		// Sending multiple autojoins is a server error.
+		if (PS.connection?.queue.includes(cmd)) return;
+		PS.send(cmd);
 
 		for (const roomid in PS.rooms) {
 			const room = PS.rooms[roomid]!;
-			if (room.type === 'battle' && room.connectMode === 'pending-reconnect') {
+			if (room.type === 'battle' && room.connectMode === 'normal') {
 				// The server autojoins ongoing battles.
 				// Fortunately, joining a joined room is a no-op.
 				room.connect();
@@ -379,10 +365,14 @@ export interface Team {
 	packedTeam: string;
 	/** The icon cache must be cleared (to `null`) whenever `packedTeam` is modified */
 	iconCache: preact.ComponentChildren;
-	/** Used in roomids (`team-[key]`) to refer to the team. Always persists within
-	  * a single session, but not always between refreshes. As long as a team still
-		* exists, pointers to a Team are equivalent to a key. */
-	key: string;
+	/**
+	 * Unique for the lifetime of this team in the client. Format is `t{NUMBER}`
+	 * because JS sorts numberic object keys while leaving other keys in insertion
+	 * order, which affects teambuilder.
+	 */
+	readonly key: string;
+	/** Used in roomids (`team-[urlKey]`). Can change on rename or reload. */
+	urlKey: string;
 	isBox: boolean;
 	/** uploaded team ID. will not exist for teams that are not uploaded. tracked locally */
 	teamid?: number;
@@ -415,7 +405,9 @@ class PSTeams extends PSStreamModel<'team' | 'format'> {
 	/** false if it uses the ladder in the website */
 	usesLocalLadder = false;
 	list: Team[] = [];
-	byKey: { [key: string]: Team | undefined } = {};
+	byKey: { [key: string]: Team | undefined } = Object.create(null);
+	byUrlKey: { [urlKey: string]: Team | undefined } = Object.create(null);
+	private nextKey = 1;
 	deletedTeams: [Team, number][] = [];
 	uploading: Team | null = null;
 	constructor() {
@@ -432,43 +424,99 @@ class PSTeams extends PSStreamModel<'team' | 'format'> {
 		const formatEntry = BattleFormats[formatid];
 		return formatEntry?.teambuilderFormat || formatid;
 	}
-	getKey(name: string) {
-		const baseKey: string = toID(name).slice(0, 40) || '0';
+	create(data: Omit<Team, 'key' | 'urlKey' | 'iconCache'>): Team {
+		return { ...data, key: `t${this.nextKey++}`, urlKey: '', iconCache: null };
+	}
+	/** string.normalize('NFKC') doesn't get these */
+	readonly asciiLetters: { readonly [char: string]: string } = {
+		æ: 'ae', đ: 'd', ð: 'd', ħ: 'h', ı: 'i', ł: 'l', ø: 'o', œ: 'oe', ß: 'ss', þ: 'th',
+	};
+	/**
+	 * Process a string to a URL fragment in a way that different names
+	 * shouldn't conflict, and Latin alphabets should stay readable.
+	 */
+	getBaseUrlKey(name: string) {
+		name = name.normalize?.('NFKC') ?? name;
+		// non-ASCII characters
+		name = name.replace(/[\uD800-\uDBFF][\uDC00-\uDFFF]|[\u0080-\uFFFF]/g, char => {
+			const base = char.normalize?.('NFD').charAt(0) ?? char;
+			if (/^[a-z]$/i.test(base)) return base;
+			const ascii = this.asciiLetters[base.toLowerCase()];
+			if (ascii) return ascii;
+
+			const code = char.codePointAt?.(0) ?? char.charCodeAt(0);
+			return ('0' + (code % (36 * 36)).toString(36)).slice(-2);
+		});
+		return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-/, '').slice(0, 40).replace(/-$/, '') || '0';
+	}
+	getUrlKey(name: string, currentKey?: string) {
+		const baseKey = this.getBaseUrlKey(name);
+		// Keep a duplicate's suffix if only the capitalization or punctuation changed.
+		if (currentKey?.split('--')[0] === baseKey) return currentKey;
 		let key = baseKey;
 		let i = 1;
-		while (key in this.byKey) {
+		while (key in this.byUrlKey) {
 			i++;
-			key = `${baseKey}-${i}`;
+			// getBaseUrlKey can't return two `-` in a row, so this is safe
+			key = `${baseKey}--${i}`;
 		}
 		return key;
 	}
-	unpackAll(buffer: string | null) {
-		if (!buffer) {
-			this.list = [];
-			return;
-		}
+	getNameConflict(team: Team) {
+		if (!team.name) return;
+		// The name changes as you type, but the URL only changes on blur.
+		const baseKey = this.getBaseUrlKey(team.name);
+		const prefix = baseKey + '--';
+		return this.list.find(other => other !== team && other.name && (
+			other.urlKey === baseKey || other.urlKey.startsWith(prefix)
+		));
+	}
+	updateUrlKey(team: Team) {
+		if (this.byKey[team.key] !== team) return false;
+		const urlKey = this.getUrlKey(team.name, team.urlKey);
+		if (urlKey === team.urlKey) return false;
+		delete this.byUrlKey[team.urlKey];
+		team.urlKey = urlKey;
+		this.byUrlKey[urlKey] = team;
+		return true;
+	}
+	clear() {
+		this.list = [];
+		this.byKey = Object.create(null);
+		this.byUrlKey = Object.create(null);
+	}
+	unpackAll(buffer: string | null, mode: 'replace' | 'merge' = 'replace') {
+		if (mode === 'replace') this.clear();
+		if (!buffer) return;
 
 		if (buffer.startsWith('[') && !buffer.trim().includes('\n')) {
 			this.unpackOldBuffer(buffer);
 			return;
 		}
 
+		const oldTeams = this.list;
 		this.list = [];
 		for (const line of buffer.split('\n')) {
 			const team = this.unpackLine(line);
 			if (team) this.push(team);
 		}
+		if (oldTeams.length) this.list = this.list.concat(oldTeams);
 		this.update('team');
 	}
 	push(team: Team) {
-		team.key = this.getKey(team.name);
-		this.list.push(team);
-		this.byKey[team.key] = team;
+		this.spliceIn(this.list.length, [team]);
 	}
 	unshift(team: Team) {
-		team.key = this.getKey(team.name);
-		this.list.unshift(team);
-		this.byKey[team.key] = team;
+		this.spliceIn(0, [team]);
+	}
+	spliceIn(index: number, teams: Team[]) {
+		for (const team of teams) {
+			if (this.byKey[team.key] === team) continue; // moving an existing team
+			if (!team.urlKey || this.byUrlKey[team.urlKey]) team.urlKey = this.getUrlKey(team.name);
+			this.byKey[team.key] = team;
+			this.byUrlKey[team.urlKey] = team;
+		}
+		this.list.splice(index, 0, ...teams);
 	}
 	delete(team: Team) {
 		const teamIndex = this.list.indexOf(team);
@@ -476,25 +524,16 @@ class PSTeams extends PSStreamModel<'team' | 'format'> {
 		this.deletedTeams.push([team, teamIndex]);
 		this.list.splice(teamIndex, 1);
 		delete this.byKey[team.key];
+		delete this.byUrlKey[team.urlKey];
 	}
 	undelete() {
 		if (!this.deletedTeams.length) return;
 		const [team, teamIndex] = this.deletedTeams.pop()!;
-		this.list.splice(teamIndex, 0, team);
-		if (this.byKey[team.key]) team.key = this.getKey(team.name);
-		this.byKey[team.key] = team;
-	}
-	spliceIn(index: number, teams: Team[]) {
-		for (const team of teams) {
-			team.key ||= this.getKey(team.name);
-			this.byKey[team.key] = team;
-		}
-		this.list.splice(index, 0, ...teams);
+		this.spliceIn(teamIndex, [team]);
 	}
 	unpackOldBuffer(buffer: string) {
 		const upgradeUrl = `https://${Config.routes.client}/recoverteams.html`;
 		PS.alert(TL`Your team storage format is too old for PS. You'll need to upgrade it at ${upgradeUrl}`);
-		this.list = [];
 	}
 	packAll(teams: Team[]) {
 		return teams.map(team => (
@@ -526,16 +565,14 @@ class PSTeams extends PSStreamModel<'team' | 'format'> {
 		if (!format.startsWith('gen')) format = 'gen6' + format;
 		const name = line.slice(slashIndex + 1, pipeIndex);
 		const teamid = leftBracketIndex > 0 ? Number(line.slice(0, leftBracketIndex)) : undefined;
-		return {
+		return this.create({
 			name,
 			format: format as ID,
 			folder: line.slice(bracketIndex + 1, slashIndex > 0 ? slashIndex : bracketIndex + 1),
 			packedTeam: line.slice(pipeIndex + 1),
-			iconCache: null,
-			key: '',
 			isBox,
 			teamid,
-		};
+		});
 	}
 	loadRemoteTeams() {
 		PSLoginServer.query('getteams').then(data => {
@@ -587,21 +624,19 @@ class PSTeams extends PSStreamModel<'team' | 'format'> {
 					}
 				}
 				if (!matched) {
-					const newTeam: Team = {
+					const newTeam = this.create({
 						name: team.name,
 						format: team.format,
 						folder: '',
 						packedTeam: this.unloadedPackedTeam(team.team),
-						iconCache: null,
 						isBox: false,
-						key: this.getKey(team.name),
 						teamid: team.teamid,
 						uploaded: {
 							teamid: team.teamid,
 							notLoaded: true,
 							private: team.private,
 						},
-					};
+					});
 					this.push(newTeam);
 				}
 			}
@@ -695,6 +730,15 @@ class PSUser extends PSStreamModel<PSLoginState | null> {
 	unsupportedTestclientLogin = Config.testclient && !this.usesTestclientPopup &&
 		location.origin !== 'https://' + Config.routes.client;
 	nameRegExp: RegExp | null = null;
+	setPersistentName(name: string | null) {
+		if (location.host !== Config.routes.client) return;
+		// Remove the old cookie that might conflict
+		// TODO: get rid of this after mid-January 2027
+		document.cookie = 'showdown_username=; Max-Age=0; Path=/';
+		const value = encodeURIComponent(name || '');
+		const maxAge = name ? 365 * 24 * 60 * 60 : 0;
+		document.cookie = `showdown_username=${value}; Max-Age=${maxAge}; Path=/; Domain=${Config.routes.root}`;
+	}
 	setName(fullName: string, named: boolean, avatar: string) {
 		const loggingIn = (!this.named && named);
 		const { name, group } = BattleTextParser.parseNameParts(fullName);
@@ -703,6 +747,10 @@ class PSUser extends PSStreamModel<PSLoginState | null> {
 			this.registered.name = name;
 			void PSLoginServer.query('changeusername', { username: name });
 		}
+		// On init, server will send the guest account before we log in
+		// We don't want this to overwrite the `showdown_username` cookie.
+		if (named) this.setPersistentName(name);
+		else if (this.named && this.challstr) this.setPersistentName(null);
 		this.name = name;
 		this.group = group;
 		this.userid = userid;
@@ -713,7 +761,7 @@ class PSUser extends PSStreamModel<PSLoginState | null> {
 		if (loggingIn) {
 			for (const roomid in PS.rooms) {
 				const room = PS.rooms[roomid]!;
-				if (room.connectMode === 'pending-login') room.connect();
+				if (room.connected === 'pending-login') room.connect();
 			}
 		}
 		this.updateRegExp();
@@ -779,15 +827,22 @@ class PSUser extends PSStreamModel<PSLoginState | null> {
 		}
 		this.login(name);
 	}
-	login(name: string, loginFields?: LoginFields) {
+	login(name: string, passwordOrToken?: PasswordOrToken) {
 		if (this.unsupportedTestclientLogin) {
 			this.updateLogin({});
 			return;
 		}
 		this.loggingIn = name;
 		this.update(null);
-		PSLoginServer.query('login', { name, challstr: this.challstr, ...loginFields }).then(result => {
+		PSLoginServer.query('login', { name, challstr: this.challstr, ...passwordOrToken }).then(result => {
 			this.loggingIn = null;
+			if (result?.curuser?.loggedin) {
+				this.registered = { name: result.curuser.username, userid: result.curuser.userid };
+				if (result.actionerror) {
+					this.updateLogin({ error: result.actionerror });
+					return;
+				}
+			}
 			switch (result?.status) {
 			case 'password-required':
 				this.updateLogin({ name, needsPassword: true });
@@ -796,20 +851,18 @@ class PSUser extends PSStreamModel<PSLoginState | null> {
 				this.updateLogin({ name, needsGoogle: true });
 				return;
 			case 'guest': case 'signed-in':
-				this.registered = result.curuser.loggedin ? {
-					name: result.curuser.username, userid: result.curuser.userid,
-				} : null;
+				if (result.status === 'guest') this.registered = null;
 				this.handleAssertion(name, result.assertion);
 				this.updateRegExp();
 				return;
 			}
 			const error = result?.actionerror || TL`Error logging in.`;
-			if (loginFields && 'idToken' in loginFields) {
+			if (passwordOrToken && 'idToken' in passwordOrToken) {
 				try {
 					gapi.auth2.getAuthInstance().signOut();
 				} catch {}
 				this.updateLogin({ name, error, needsGoogle: true });
-			} else if (loginFields) {
+			} else if (passwordOrToken) {
 				this.updateLogin({ name, error, needsPassword: true });
 			} else {
 				this.updateLogin({ error });
@@ -853,6 +906,7 @@ class PSUser extends PSStreamModel<PSLoginState | null> {
 		}
 	}
 	logOut() {
+		this.setPersistentName(null);
 		PSLoginServer.query(
 			'logout', { userid: this.userid }
 		);
@@ -1089,6 +1143,9 @@ export function makeLoadTracker() {
  * and `null` to mean "tell Preact to re-render this room"
  */
 export class PSRoom extends PSStreamModel<Args | null> implements RoomOptions {
+	private static nextPanelKey = 1;
+	/** Keep the panel and tab mounted when a room is renamed. */
+	readonly panelKey = PSRoom.nextPanelKey++;
 	id: RoomID;
 	title = "";
 	type = '';
@@ -1104,23 +1161,22 @@ export class PSRoom extends PSStreamModel<Args | null> implements RoomOptions {
 	closable = true;
 	/**
 	 * Whether the room is connected to the server.
-	 *
+	 * * `'pending-login'` while waiting to send `/join` after login.
 	 * * `'pending'` after sending `/join`.
-	 *
 	 * * `'init'` after getting a response from the server, while handling
 	 *   the lines after receiving `'init'` from the server.
 	 */
-	connected: boolean | 'pending' | 'init' = false;
+	connected: boolean | 'pending-login' | 'pending' | 'init' = false;
 	/**
 	 * How this room connects to the server.
+	 * * `undefined` = placeholder, will figure out mode later
 	 * * `null` = client-only
-	 * * `'normal'` = can connect normally
-	 * * `'pending-reconnect'` = once connected, now not (flag to retry after reconnect)
-	 * * `'pending-login'` = failed to connect (flag to retry after login)
+	 * * `'pending-init'` = waiting for the first successful initialization
+	 * * `'normal'` = initialized at least once, even if currently disconnected
 	 * * `'deleted'` = deleted server-side, but should remain visible client-side
 	 * * `'not-found'` = got `noinit` from the server
 	 */
-	connectMode: null | 'normal' | 'deleted' | 'not-found' | 'pending-reconnect' | 'pending-login' = null;
+	connectMode: undefined | null | 'pending-init' | 'normal' | 'deleted' | 'not-found' = null;
 	/** Receives keyboard events while this room is focused. Return false to prevent default. */
 	onParentKeyDown: ((ev: KeyboardEvent, isNonEmptyTextInput: boolean) => boolean | void) | null = null;
 
@@ -1243,8 +1299,15 @@ export class PSRoom extends PSStreamModel<Args | null> implements RoomOptions {
 	interruptClose(explicit?: boolean, elem?: HTMLElement | null): string | boolean {
 		return false;
 	}
-	connect(): void {
-		throw new Error(`This room is not designed to connect to a server room`);
+	canConnect() {
+		if (this.connectMode !== 'pending-init' && this.connectMode !== 'normal') return false;
+		if (this.connected === 'pending-login') return PS.user.named;
+		return !this.connected;
+	}
+	connect() {
+		if (!this.canConnect()) return;
+		PS.send(`/join ${this.id}`);
+		this.connected = 'pending';
 	}
 	/**
 	 * By default, a reconnected room will receive the init message in `receiveBatch`
@@ -1380,18 +1443,16 @@ export class PSRoom extends PSStreamModel<Args | null> implements RoomOptions {
 			PS.user.logOut();
 		},
 		'reconnect,connect'() {
-			if (this.connected) {
-				if (this.connected !== true) return this.errorReply(`You are already connecting.`);
-				return this.errorReply(`You are already connected.`);
-			}
-
 			if (!PS.isOffline) {
 				// connect to room
-				try {
-					this.connect();
-				} catch (err: any) {
-					this.errorReply(err.message);
+				if (this.connected) {
+					if (this.connected !== true) return this.errorReply(`You are already connecting.`);
+					return this.errorReply(`You are already connected.`);
 				}
+				if (this.connectMode === null) {
+					return this.errorReply(`This room is not designed to connect to a server room`);
+				}
+				this.connect();
 				return;
 			}
 
@@ -1894,10 +1955,10 @@ export class PSRoom extends PSStreamModel<Args | null> implements RoomOptions {
 		PS.send(msg, this.id);
 	}
 	destroy() {
-		if (this.connected) {
+		if (this.connected && this.connected !== 'pending-login') {
 			this.sendDirect(`/noreply /leave ${this.id}`);
-			this.connected = false;
 		}
+		this.connected = false;
 		this.dismissAllNotifications();
 	}
 }
@@ -1907,6 +1968,7 @@ class PlaceholderRoom extends PSRoom {
 	constructor(options: RoomOptions) {
 		super(options);
 		this.isPlaceholder = true;
+		this.connectMode = options.connectMode;
 	}
 	override handleLine(args: Args): boolean {
 		if (super.handleLine(args)) return true;
@@ -2193,17 +2255,7 @@ export const PS = new class extends PSModel {
 		}
 
 		// Create rooms before /autojoin is sent to the server
-		let autojoin = this.prefs.autojoin;
-		if (autojoin) {
-			if (typeof autojoin === 'string') {
-				autojoin = { showdown: autojoin };
-			}
-			let rooms = autojoin[this.server.id] || '';
-			for (let title of rooms.split(",")) {
-				const id = /[^a-z0-9-]/.test(title) ? toID(title) as any as RoomID : title as RoomID;
-				this.addRoom({ id, title, connected: 'pending', autofocus: false });
-			}
-		}
+		this.setupAutojoinRooms();
 
 		// for old versions of Safari
 		if (window.webkitNotification) {
@@ -2358,11 +2410,14 @@ export const PS = new class extends PSModel {
 		super.update();
 	}
 	updateTranslatedText() {
+		this.resetBattles();
+		this.update();
+	}
+	resetBattles() {
 		for (const room of Object.values(this.rooms)) {
 			const battle = (room as BattleRoom | undefined)?.battle;
-			if (battle) battle.resetToCurrentTurn();
+			battle?.resetToCurrentTurn();
 		}
-		this.update();
 	}
 	receive(msg: string) {
 		msg = msg.endsWith('\n') ? msg.slice(0, -1) : msg;
@@ -2404,13 +2459,11 @@ export const PS = new class extends PSModel {
 					room = this.rooms[roomid2];
 				}
 				if (room) {
-					if (room.connectMode === 'pending-reconnect') {
-						room.connectMode = 'normal';
-						if (room.handleReconnect(msg)) {
-							room.connected = true;
-							return;
-						}
+					if (room.connectMode === 'normal' && room.handleReconnect(msg)) {
+						room.connected = true;
+						return;
 					}
+					room.connectMode = 'normal';
 					room.connected = true;
 				}
 				this.updateAutojoin();
@@ -2427,28 +2480,27 @@ export const PS = new class extends PSModel {
 				continue;
 			} case 'noinit': {
 				room = PS.rooms[roomid2];
-				const roomPreviouslyConnected = room?.connected === true || room?.connectMode === 'pending-reconnect';
 				if (!room && roomid2.startsWith('battle-') && args[1] === 'nonexistent') {
 					// possible replay; init a battle room for it
 					room = this.addRoom({
 						id: roomid2,
 						type: 'battle',
-						connectMode: null,
+						connectMode: 'not-found',
 					});
 					(room as BattleRoom).rejoining = false;
-				}
-				if (room) {
+					batch.push(args);
+				} else if (room) {
 					room.connected = false;
 					if (args[1] === 'namerequired') {
-						room.connectMode = 'pending-login';
+						room.connected = 'pending-login';
 						if (!PS.user.initializing) {
 							batch.push(['error', args[2]]);
 						}
 					} else if (args[1] === 'nonexistent' || args[1] === 'joinfailed') {
 						// sometimes we assume a room is a chatroom when it's not
 						// when that happens, just ignore this error
-						if (room.type === 'chat' || room.type === 'battle') {
-							room.connectMode = roomPreviouslyConnected ? 'deleted' : 'not-found';
+						if (room.connectMode === 'normal' || room.connectMode === 'pending-init') {
+							room.connectMode = room.connectMode === 'normal' ? 'deleted' : 'not-found';
 							batch.push(args);
 						}
 					} else if (args[1] === 'rename') {
@@ -2479,10 +2531,7 @@ export const PS = new class extends PSModel {
 			}
 			batch.push(args);
 		}
-		if (room && isInit) {
-			room.connected = true;
-			batch.push(['initdone']);
-		}
+		if (room && isInit) batch.push(['initdone']);
 		room?.receiveBatch(batch);
 	}
 	send(msg: string, roomid?: RoomID) {
@@ -2627,7 +2676,8 @@ export const PS = new class extends PSModel {
 			const options: RoomOptions = room;
 			if (RoomType.title) options.title = RoomType.title;
 			options.type = type;
-			options.connectMode = undefined;
+			// ChatRoom was not actually a chatroom
+			if (options.connectMode === 'pending-init') options.connectMode = undefined;
 			const Model = RoomType.Model || PSRoom;
 			const newRoom = new Model(options);
 			this.rooms[roomid] = newRoom;
@@ -3160,6 +3210,28 @@ export const PS = new class extends PSModel {
 		return cleared;
 	}
 
+	/**
+	 * Doesn't send the `/autojoin` command, just makes clientside placeholder
+	 * rooms for them, and returns the list to pass to `/autojoin`
+	 * @returns autojoin list
+	 */
+	setupAutojoinRooms() {
+		let autojoin = this.prefs.autojoin;
+		if (!autojoin) return '';
+		if (typeof autojoin === 'string') autojoin = { showdown: autojoin };
+		const rooms = autojoin[this.server.id] || '';
+		for (const title of rooms.split(',')) {
+			if (!title) continue;
+			const id = /[^a-z0-9-]/.test(title) ? toID(title) as any as RoomID : title as RoomID;
+			const room = this.rooms[id];
+			if (room) {
+				if (room.canConnect()) room.connected = 'pending';
+			} else {
+				this.addRoom({ id, title, connected: 'pending', connectMode: 'pending-init', autofocus: false });
+			}
+		}
+		return rooms;
+	}
 	updateAutojoin() {
 		if (!PS.server.registered) return;
 		let autojoins: string[] = [];

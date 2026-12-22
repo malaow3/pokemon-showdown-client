@@ -1,8 +1,8 @@
 /** @jsx preact.h */
 import preact from '../../play.pokemonshowdown.com/js/lib/preact';
-import { Net } from './net';
-import type { OAuth } from '../../api/src/oauth';
-import type { LoginFields } from '../../api/src/user';
+import { Net } from './net.ts';
+import type { OAuth } from '../../api/src/oauth.ts';
+import type { PasswordOrToken } from '../../lib/users.ts';
 
 type AuthorizationRequest = Awaited<ReturnType<typeof OAuth.getAuthorizationRequest>>;
 
@@ -14,6 +14,7 @@ interface LoginState {
 }
 
 interface LoginProps extends LoginState {
+	site: string;
 	oauth?: AuthorizationRequest;
 	origin: string | null;
 	popupRequestId: string | null;
@@ -36,7 +37,7 @@ class OAuthConsent extends preact.Component<{
 	request: AuthorizationRequest, username: string, chooseAnother: () => void,
 }, { busy: boolean, message: string }> {
 	override state = { busy: false, message: '' };
-	userid = this.props.username.toLowerCase().replace(/[^a-z0-9]/g, '');
+	userid = LoginForm.toID(this.props.username);
 	tokenKey = 'ps-' + this.props.request.clientId + '-' + this.userid + '-token';
 
 	override componentDidMount() {
@@ -119,7 +120,7 @@ class OAuthConsent extends preact.Component<{
 	}
 }
 
-class LoginForm extends preact.Component<LoginFormProps, LoginState & { busy: boolean }> {
+class LoginForm extends preact.Component<LoginFormProps, LoginState & { busy: boolean, switching: boolean }> {
 	static mount() {
 		const content = document.getElementById('login-content')!;
 		const props: LoginProps = JSON.parse(content.dataset.props!);
@@ -134,6 +135,10 @@ class LoginForm extends preact.Component<LoginFormProps, LoginState & { busy: bo
 		});
 	}
 
+	static toID(name: string) {
+		return name.toLowerCase().replace(/[^a-z0-9]/g, '');
+	}
+
 	static parseLoginResponse(text: string) {
 		return JSON.parse(text.startsWith(']') ? text.slice(1) : text);
 	}
@@ -144,6 +149,7 @@ class LoginForm extends preact.Component<LoginFormProps, LoginState & { busy: bo
 		method: this.props.method,
 		message: this.props.message,
 		busy: false,
+		switching: false,
 	};
 
 	params(name: string) {
@@ -153,26 +159,29 @@ class LoginForm extends preact.Component<LoginFormProps, LoginState & { busy: bo
 		return params;
 	}
 
-	showSignedIn(signedIn: string) {
-		if (this.props.origin && this.props.popupRequestId === null) {
+	showSignedIn(signedIn: string, message = '') {
+		if (!message && this.props.origin && this.props.popupRequestId === null) {
 			location.replace(this.props.origin);
 		} else {
-			this.setState({ signedIn, method: null, busy: false, message: '' });
+			this.setState({ signedIn, switching: false, method: null, busy: false, message });
 		}
 	}
 
-	submit(name: string, loginFields?: LoginFields) {
+	submit(name: string, passwordOrToken?: PasswordOrToken) {
 		if (this.state.busy) return;
-		this.setState({ busy: true, message: loginFields ? 'Logging in…' : 'Checking username…' });
-		Net('/api/login').post({}, { name, ...this.props.challenge, ...loginFields }).then(text => {
+		this.setState({ busy: true, message: passwordOrToken ? 'Logging in…' : 'Checking username…' });
+		Net('/api/login').post({}, { name, ...this.props.challenge, ...passwordOrToken }).then(text => {
 			const result = LoginForm.parseLoginResponse(text);
 			if (result.actionerror) {
+				if (result.curuser?.loggedin) return this.showSignedIn(result.curuser.username, result.actionerror);
 				this.setState({ busy: false, message: result.actionerror });
 			} else if (result.status === 'google-required' && !this.props.googleClientId) {
 				this.setState({ busy: false, message: 'Google sign-in is unavailable right now.' });
 			} else if (result.status === 'password-required' || result.status === 'google-required') {
 				const method = result.status === 'password-required' ? 'password' : 'google';
-				this.setState({ name, method, signedIn: '', message: '', busy: false });
+				// If the session expired, clear signed-in state
+				const signedIn = this.state.switching ? this.state.signedIn : '';
+				this.setState({ name, method, signedIn, message: '', busy: false });
 			} else if (result.status === 'signed-in' || result.status === 'guest') {
 				const { username, loggedin } = result.curuser;
 				if (this.props.popupRequestId) {
@@ -195,7 +204,27 @@ class LoginForm extends preact.Component<LoginFormProps, LoginState & { busy: bo
 	}
 
 	chooseAnotherName = () => {
-		this.setState({ name: '', method: null, signedIn: '', message: '' });
+		this.setState({ name: '', method: null, switching: !!this.state.signedIn, message: '' });
+	};
+
+	cancelSwitch = () => {
+		this.setState({ name: '', method: null, switching: false, message: '' });
+	};
+
+	logOut = () => {
+		if (this.state.busy) return;
+		this.setState({ busy: true, message: 'Logging out…' });
+		const userid = LoginForm.toID(this.state.signedIn);
+		Net('/api/logout').post({}, { userid }).then(text => {
+			const result = LoginForm.parseLoginResponse(text);
+			if (result.actionsuccess) {
+				this.setState({ name: '', signedIn: '', message: '', busy: false });
+			} else {
+				this.setState({ busy: false, message: result.actionerror || 'Could not log out. Reload the page and try again.' });
+			}
+		}).catch(() => {
+			this.setState({ busy: false, message: 'Could not reach the login server. Please try again.' });
+		});
 	};
 
 	onSubmit = (event: Event) => {
@@ -256,16 +285,35 @@ class LoginForm extends preact.Component<LoginFormProps, LoginState & { busy: bo
 	}
 
 	override render() {
-		const { name, method, signedIn, busy, message } = this.state;
+		const { site } = this.props;
+		const { switching, signedIn } = this.state;
+		return <div>
+			<h1>{switching ? 'Switch account' : 'Log in'}{site && ' to continue to ' + site}</h1>
+			{switching && <p>(You’re currently logged in as <strong>{signedIn}</strong>)</p>}
+			{this.renderContent()}
+		</div>;
+	}
+
+	renderContent() {
+		const { name, method, signedIn, busy, message, switching } = this.state;
 		const { popupRequestId } = this.props;
 		const fixedName = popupRequestId && this.props.requestedName;
-		const chooseAnother = !fixedName && <p><button type="button" class="button" disabled={busy}
-			onClick={this.chooseAnotherName}>Switch account</button></p>;
-		if (signedIn && this.props.oauth) {
+		const switchAccount = <button type="button" class="button" disabled={busy} onClick={this.chooseAnotherName}>
+			{switching ? 'Choose another username' : 'Switch account'}
+		</button>;
+		const chooseAnother = !fixedName && <p>{switchAccount}</p>;
+		if (signedIn && !switching && !message && this.props.oauth) {
 			return <OAuthConsent request={this.props.oauth} username={signedIn} chooseAnother={this.chooseAnotherName} />;
 		}
-		if (signedIn || method === 'guest') {
-			if (popupRequestId === null) return <p>You’re logged in as <strong>{signedIn}</strong>.</p>;
+		if ((signedIn && !switching) || method === 'guest') {
+			if (popupRequestId === null) return <div>
+				<p>You’re logged in as <strong>{signedIn}</strong>.</p>
+				<p>
+					{switchAccount} {}
+					<button type="button" class="button" disabled={busy} onClick={this.logOut}>Log out</button>
+				</p>
+				<p role="status" class={busy ? undefined : 'message-error'}>{message}</p>
+			</div>;
 			return <div>
 				<button type="button" class="button alt-notifying" disabled={busy} onClick={() => popupRequestId ? this.submit(signedIn || name) : this.props.connection!.complete()}>
 					Continue as {signedIn || name}
@@ -274,19 +322,23 @@ class LoginForm extends preact.Component<LoginFormProps, LoginState & { busy: bo
 				<p role="status" class="message-error">{message}</p>
 			</div>;
 		}
+		const showSubmit = method !== 'google' && (method || !fixedName);
 		return <form method="post" action="/api/login" onSubmit={this.onSubmit}>
 			<p><label class="label">Username:<br />
-				<input class="textbox" name="name" value={name} readOnly={busy || !!method || !!fixedName}
+				<input class="textbox" name="name" value={name} disabled={busy || !!method || !!fixedName}
 					onInput={event => this.setState({ name: (event.currentTarget as HTMLInputElement).value })}
 					autocomplete="username" required />
 			</label></p>
 			{method === 'password' && <p><label class="label">Password:<br />
 				<input class="textbox" type="password" name="pass" autocomplete="current-password" required />
 			</label></p>}
-			{method === 'google' ? <div class="google-login" /> : (method || !fixedName) &&
-				<p><button class="button alt-notifying" disabled={busy} type="submit">
+			{method === 'google' && <div class="google-login" />}
+			{(showSubmit || switching) && <p>
+				{showSubmit && <button class="button alt-notifying" disabled={busy} type="submit">
 					<strong>{method ? 'Log in' : 'Continue'}</strong>
-				</button></p>}
+				</button>} {}
+				{switching && <button type="button" class="button" disabled={busy} onClick={this.cancelSwitch}>Cancel</button>}
+			</p>}
 			{method && chooseAnother}
 			<p role="status" class={busy ? undefined : 'message-error'}>{message}</p>
 		</form>;
