@@ -977,9 +977,26 @@ export class TeamForm extends preact.Component<{
 		if (props.defaultFormat?.startsWith('!!')) this.setFormat(props.defaultFormat.slice(2));
 	}
 	changeFormat = (ev: Event) => {
-		this.setFormat((ev.target as HTMLButtonElement).value);
+		const format = (ev.target as HTMLButtonElement).value;
+		this.setFormat(format);
+		this.rememberFormat(format);
 		this.forceUpdate();
 	};
+	/**
+	 * Persist the format as the default for this kind of form, so it is
+	 * restored on the next page load. Only formats the user chose in a
+	 * selectable battle-entry form (search/challenge) are remembered:
+	 * fixed formats (accepted challenges, tournaments) were not chosen,
+	 * and remembering them would clobber the user's own default.
+	 */
+	rememberFormat(format: string) {
+		const selectType = this.props.selectType;
+		if (selectType !== 'search' && selectType !== 'challenge') return;
+		if (this.props.format || this.props.hideFormat) return;
+		const formatid = toID(format.split('@@@')[0]);
+		if (!formatid || PS.prefs.lastformats?.[selectType] === formatid) return;
+		PS.prefs.set('lastformats', { ...PS.prefs.lastformats, [selectType]: formatid });
+	}
 	setFormat(format: string) {
 		const [baseFormat, customRules] = format.split('@@@');
 		this.format = baseFormat;
@@ -1053,6 +1070,9 @@ export class TeamForm extends preact.Component<{
 			customRules.push('Item Clause = 1');
 		}
 		format = this.addCustomRules(format, customRules);
+		// Playing/challenging with a format also makes it the default, even
+		// if it was reached via a defaultFormat prop rather than the dropdown.
+		if (validate !== 'validate') this.rememberFormat(format);
 		PS.teams.loadTeam(team).then(() => {
 			(validate === 'validate' ? this.props.onValidate : this.props.onSubmit)?.(ev, format, team);
 		});
@@ -1088,17 +1108,29 @@ export class TeamForm extends preact.Component<{
 			if (!this.format) {
 				this.format = `gen${Dex.gen}randombattle`;
 
-				const starredPrefs = PS.prefs.starredformats || {};
-				// .reverse() because the newest starred format should be the default one
-				const starred = Object.keys(starredPrefs).filter(id => starredPrefs[id] === true).reverse();
-				for (let id of starred) {
-					let format = window.BattleFormats[id];
-					if (!format) continue;
-					if (this.props.selectType === 'challenge' && format?.challengeShow === false) continue;
-					if (this.props.selectType === 'search' && format?.searchShow === false) continue;
-					if (this.props.selectType === 'teambuilder' && format?.team) continue;
-					this.format = id;
-					break;
+				// The last selected/played format wins over starred formats,
+				// unless this server no longer offers it for this select type.
+				const lastFormatid = this.props.selectType ? PS.prefs.lastformats?.[this.props.selectType] : undefined;
+				const lastFormat = lastFormatid ? window.BattleFormats[lastFormatid] : undefined;
+				if (
+					lastFormat &&
+					!(this.props.selectType === 'challenge' && lastFormat.challengeShow === false) &&
+					!(this.props.selectType === 'search' && lastFormat.searchShow === false)
+				) {
+					this.format = lastFormat.id;
+				} else {
+					const starredPrefs = PS.prefs.starredformats || {};
+					// .reverse() because the newest starred format should be the default one
+					const starred = Object.keys(starredPrefs).filter(id => starredPrefs[id] === true).reverse();
+					for (let id of starred) {
+						let format = window.BattleFormats[id];
+						if (!format) continue;
+						if (this.props.selectType === 'challenge' && format?.challengeShow === false) continue;
+						if (this.props.selectType === 'search' && format?.searchShow === false) continue;
+						if (this.props.selectType === 'teambuilder' && format?.team) continue;
+						this.format = id;
+						break;
+					}
 				}
 			}
 		}

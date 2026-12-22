@@ -144,6 +144,13 @@ class PSPrefs extends PSStreamModel<string | null> {
 	rightpanelbattles: boolean | null = null;
 	disallowspectators: boolean | null = null;
 	starredformats: { [formatid: string]: true | undefined } | null = null;
+	/**
+	 * Last battle format the user selected or played, keyed by select type
+	 * (`search`/`challenge`), so each form can default to it on next load.
+	 * Keyed separately because a format picked for a challenge should not
+	 * silently become the ladder-search default (and vice versa).
+	 */
+	lastformats: { [selectType: string]: string } | null = null;
 	openformats: { [section: string]: boolean | undefined } | null = null;
 
 	/* Teambuilder preferences */
