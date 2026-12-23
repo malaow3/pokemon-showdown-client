@@ -9,7 +9,7 @@ import preact from "../js/lib/preact";
 import { PSLoginServer } from "./client-connection.ts";
 import { PSBackground } from "./client-core.ts";
 import {
-	Config, PS, PSRoom, type PSRoomFocusOptions, type RoomID, type Team,
+	Config, hardRefresh, PS, PSRoom, type PSRoomFocusOptions, type RoomID, type Team,
 } from "./client-main.ts";
 import { PSIcon, PSPanelErrorBoundary, PSPanelWrapper, PSRoomPanel, PSView, ReconnectTimer } from "./panels.tsx";
 import type { BattlesRoom } from "./panel-battle.tsx";
@@ -679,6 +679,10 @@ class MainMenuPanel extends PSRoomPanel<MainMenuRoom> {
 			this.forceUpdate();
 		}
 	};
+	handleHardRefresh = (ev: Event) => {
+		ev.preventDefault();
+		void hardRefresh();
+	};
 	handleSearchPrefs = (ev: Event) => {
 		const value = (ev.currentTarget as HTMLInputElement).checked;
 		PS.prefs.set('allowLadderBots', value);
@@ -861,7 +865,8 @@ class MainMenuPanel extends PSRoomPanel<MainMenuRoom> {
 						<a href="//smogon.com/forums/" target="_blank">{TL`Forum`}</a> | {}
 						<a href={`//${Config.routes.root}/rules`} target="_blank">{TL`Rules`}</a> | {}
 						<a href={`//${Config.routes.root}/credits`} target="_blank">{TL`Credits`}</a> | {}
-						<a href={`//${Config.routes.root}/privacy`} target="_blank">{TL`Privacy`}</a>
+						<a href={`//${Config.routes.root}/privacy`} target="_blank">{TL`Privacy`}</a> | {}
+						<a href="#" onClick={this.handleHardRefresh}>{TL`Hard refresh`}</a>
 					</small>
 					<CCPAIntercept />
 				</div>

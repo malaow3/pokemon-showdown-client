@@ -6,7 +6,7 @@ import { PSLoginPopup } from "./login-popup.ts";
 import { PSLoginServer } from "./client-connection.ts";
 import { PSBackground, PSFont } from "./client-core.ts";
 import {
-	PS, PSRoom, Config, type PSRoomFocusOptions, type RoomOptions, type PSLoginState, type RoomID,
+	PS, PSRoom, Config, hardRefresh, type PSRoomFocusOptions, type RoomOptions, type PSLoginState, type RoomID,
 	type TimestampOptions, type BattleLayoutPreference, VERTICAL_HEADER_WIDTH,
 } from "./client-main.ts";
 import { type BattleRoom } from "./panel-battle.tsx";
@@ -717,6 +717,9 @@ class OptionsPanel extends PSRoomPanel {
 		this.setState({ fontError: undefined });
 	};
 
+	handleHardRefresh = () => {
+		void hardRefresh();
+	};
 	handleResize = () => this.forceUpdate();
 	override componentDidMount() {
 		super.componentDidMount();
@@ -1057,6 +1060,11 @@ class OptionsPanel extends PSRoomPanel {
 				/> <abbr>{TL`Show formatting in text boxes (Might be buggy on phones)`}</abbr></label>
 			</p>
 			<hr />
+			<p class="buttonbar" style="text-align: right">
+				<button class="button" onClick={this.handleHardRefresh}>
+					<i class="fa fa-refresh" aria-hidden></i> {TL`[Clear cache and refresh]`}
+				</button>
+			</p>
 			{PS.user.named ? <p class="buttonbar" style="text-align: right">
 				<button class="button" data-href="login"><i class="fa fa-pencil" aria-hidden></i> {TL`[Change name]`}</button> {}
 				<button class="button" data-cmd="/logout"><i class="fa fa-power-off" aria-hidden></i> {TL`[Log out]`}</button>

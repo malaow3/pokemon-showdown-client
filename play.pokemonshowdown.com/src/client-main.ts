@@ -1478,6 +1478,9 @@ export class PSRoom extends PSStreamModel<Args | null> implements RoomOptions {
 		'refresh'() {
 			document.location.reload();
 		},
+		'hardrefresh'() {
+			void hardRefresh();
+		},
 		'workoffline'() {
 			if (PS.isOffline) {
 				return this.errorReply(`You are already offline.`);
@@ -1982,6 +1985,37 @@ class PlaceholderRoom extends PSRoom {
 		(this.backlog ||= []).push(args);
 		return true;
 	}
+}
+
+/**
+ * Clear web caches and reload with a unique URL, so the HTML shell and
+ * everything it references are refetched. A plain reload is not enough:
+ * standalone/homescreen PWAs (notably on iOS) keep serving the cached
+ * shell, whose script URLs carry the old content hashes. The unique
+ * query parameter forces a fresh document, which references the current
+ * hashed scripts. Clears Cache Storage and service workers too, in case
+ * a deployment adds one later.
+ */
+export function hardRefresh() {
+	const navigate = () => {
+		const url = new URL(document.location.href);
+		url.searchParams.set('refresh', `${Date.now()}`);
+		document.location.replace(url.toString());
+	};
+	// Cache Storage and service workers can be unavailable (e.g. private mode);
+	// clearing them is best-effort - the cachebusting navigation is what
+	// actually refetches resources, so failures must not block it.
+	const clearCaches = 'caches' in window ?
+		caches.keys()
+			.then(keys => Promise.all(keys.map(key => caches.delete(key))))
+			.catch(() => {}) :
+		Promise.resolve();
+	const unregisterServiceWorkers = 'serviceWorker' in navigator ?
+		navigator.serviceWorker.getRegistrations()
+			.then(registrations => Promise.all(registrations.map(r => r.unregister())))
+			.catch(() => {}) :
+		Promise.resolve();
+	void Promise.all([clearCaches, unregisterServiceWorkers]).then(navigate, navigate);
 }
 
 /**********************************************************************

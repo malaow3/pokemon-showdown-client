@@ -125,12 +125,17 @@ if (process.argv[2] === 'full') {
 	);
 }
 
-// without a full build, `data/text/en` doesn't exist, and testclient loads `battledata` from the live site.
-// battledata bundles en.js, so an existing battledata.js is not enough to rebuild it:
-// if en.js was cleaned separately, rebuilding throws and aborts compilation of every
-// other file (battledata is compiled early), leaving the whole client stale.
-const buildBattledata = process.argv[2] === 'full' ||
-	fs.existsSync('play.pokemonshowdown.com/data/text/en.js');
+// battledata bundles both data/text/en.js and the server checkout's chat-formatter,
+// so only build it when those inputs actually exist. A real full build (`node build full`)
+// generates en.js and clones/pulls the server checkout (in build-indexes) before running
+// this script, so both are present there. But `full` alone is not proof: the Docker image
+// runs `update full` on a fresh checkout with no caches/ and no en.js (those are served
+// from upstream by nginx), and trying to bundle missing inputs throws and aborts
+// compilation of every other file. An existing battledata.js is likewise not enough:
+// if en.js was cleaned separately, rebuilding throws the same way.
+const buildBattledata =
+	fs.existsSync('play.pokemonshowdown.com/data/text/en.js') &&
+	fs.existsSync('caches/pokemon-showdown/server/chat-formatter.ts');
 if (!buildBattledata) {
 	compileOpts.ignore.push('play.pokemonshowdown.com/src/battledata.ts');
 }
