@@ -965,6 +965,14 @@ export class TeamForm extends preact.Component<{
 	onValidate?: ((e: Event, format: string, team?: Team) => void) | null,
 }> {
 	format = '';
+	/**
+	 * False while `format` is still the auto-derived default (last played,
+	 * starred, or random battle). The server format list can arrive after
+	 * the first render, so the default must stay re-derivable until the
+	 * user actually picks a format; otherwise the random-battle placeholder
+	 * pinned on first render would stick forever.
+	 */
+	formatWasChosen = false;
 	teraPreview = false;
 	bestOf = false;
 	bestOfValue = '3';
@@ -974,10 +982,14 @@ export class TeamForm extends preact.Component<{
 	override componentWillReceiveProps(props: this['props']) {
 		// The !! means that it overrides any current format, and will only be
 		// sent as a prop once
-		if (props.defaultFormat?.startsWith('!!')) this.setFormat(props.defaultFormat.slice(2));
+		if (props.defaultFormat?.startsWith('!!')) {
+			this.formatWasChosen = true;
+			this.setFormat(props.defaultFormat.slice(2));
+		}
 	}
 	changeFormat = (ev: Event) => {
 		const format = (ev.target as HTMLButtonElement).value;
+		this.formatWasChosen = true;
 		this.setFormat(format);
 		this.rememberFormat(format);
 		this.forceUpdate();
@@ -1105,7 +1117,7 @@ export class TeamForm extends preact.Component<{
 	override render() {
 		if (window.BattleFormats) {
 			this.format ||= this.props.defaultFormat?.replace(/^!!/, '') || '';
-			if (!this.format) {
+			if (!this.format || (!this.formatWasChosen && !this.props.defaultFormat)) {
 				this.format = `gen${Dex.gen}randombattle`;
 
 				// The last selected/played format wins over starred formats,

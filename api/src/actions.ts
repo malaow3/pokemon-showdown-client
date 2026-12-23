@@ -78,7 +78,7 @@ function signForSmogon(data: string) {
 
 export const smogonFetch = async (
 	targetUrl: string, method: string, data: { [k: string]: any },
-	{ retry = true }
+	{ retry = true }: { retry?: boolean } = {}
 ) => {
 	const bodyText = JSON.stringify(data);
 	const hash = await signForSmogon(bodyText);

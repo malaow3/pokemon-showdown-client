@@ -4,6 +4,10 @@ type Timeout = ReturnType<typeof setTimeout>;
 
 // used in battledata but only available after a full build
 declare module '*/caches/pokemon-showdown/server/chat-formatter.ts';
+// utils.ts defines toID at bundle scope in battledata, before the bundled
+// server chat-formatter, which uses it unqualified (it expects the server's
+// global toID). Declare it global so that file typechecks in the client program.
+declare function toID(text: any): string;
 declare module '*/data/text/en.js';
 
 // dex data

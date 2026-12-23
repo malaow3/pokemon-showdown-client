@@ -126,8 +126,10 @@ if (process.argv[2] === 'full') {
 }
 
 // without a full build, `data/text/en` doesn't exist, and testclient loads `battledata` from the live site.
+// battledata bundles en.js, so an existing battledata.js is not enough to rebuild it:
+// if en.js was cleaned separately, rebuilding throws and aborts compilation of every
+// other file (battledata is compiled early), leaving the whole client stale.
 const buildBattledata = process.argv[2] === 'full' ||
-	fs.existsSync('play.pokemonshowdown.com/js/battledata.js') ||
 	fs.existsSync('play.pokemonshowdown.com/data/text/en.js');
 if (!buildBattledata) {
 	compileOpts.ignore.push('play.pokemonshowdown.com/src/battledata.ts');
