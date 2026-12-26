@@ -44,6 +44,21 @@ describe('Local username colors', () => {
 		assert.equal(BattleLog.usernameColor('alice'), BattleLog.usernameColor('bob'));
 	});
 
+	it('normalizes user-entered hex colors', () => {
+		const {BattleLog} = loadLog();
+		assert.equal(BattleLog.normalizeHexColor('#FF8800'), '#ff8800');
+		assert.equal(BattleLog.normalizeHexColor('ff8800'), '#ff8800');
+		assert.equal(BattleLog.normalizeHexColor(' #F80 '), '#ff8800');
+		assert.equal(BattleLog.normalizeHexColor('#f80'), '#ff8800');
+	});
+
+	it('rejects invalid hex colors instead of storing them', () => {
+		const {BattleLog} = loadLog();
+		for (const bad of ['', '#', 'red', '#ff88', '#ff88000', '#ff880080', '#gggggg', 'ff 8800']) {
+			assert.equal(BattleLog.normalizeHexColor(bad), null, bad);
+		}
+	});
+
 	it('normalizes variable names before inserting them into CSS', () => {
 		const {BattleLog} = loadLog();
 		assert.match(BattleLog.usernameColor('Alice; color: red'), /^var\(--username-color-alicecolorred, #[0-9a-f]{6}\)$/);

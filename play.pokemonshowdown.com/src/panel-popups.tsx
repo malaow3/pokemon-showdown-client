@@ -692,7 +692,7 @@ class BattleGraphicsOptions extends preact.Component<{ battleRoom?: BattleRoom |
 }
 
 class OptionsPanel extends PSRoomPanel {
-	declare state: { pokebinConnected: boolean, fontError?: string };
+	declare state: { pokebinConnected: boolean, fontError?: string, usernameColorText?: string };
 	static readonly id = 'options';
 	static readonly routes = ['options'];
 	static readonly location = 'modal-popup';
@@ -757,13 +757,29 @@ class OptionsPanel extends PSRoomPanel {
 	}
 	setUsernameColor = (e: Event) => {
 		const color = (e.currentTarget as HTMLInputElement).value;
-		if (!/^#[0-9a-f]{6}$/i.test(color)) return;
-		PS.prefs.set('usernamecolor', color);
-		this.forceUpdate();
+		const normalized = BattleLog.normalizeHexColor(color);
+		if (!normalized) return;
+		PS.prefs.set('usernamecolor', normalized);
+		this.setState({ usernameColorText: normalized });
+	};
+	setUsernameColorText = (e: Event) => {
+		const text = (e.currentTarget as HTMLInputElement).value;
+		// Keep the draft as typed (partial values like `#f8` are not colors yet);
+		// only a complete hex color is applied.
+		this.setState({ usernameColorText: text });
+		const normalized = BattleLog.normalizeHexColor(text);
+		if (normalized) PS.prefs.set('usernamecolor', normalized);
+	};
+	commitUsernameColorText = (e: Event) => {
+		const text = (e.currentTarget as HTMLInputElement).value;
+		const normalized = BattleLog.normalizeHexColor(text);
+		// Canonicalize valid shorthand/casing on blur; invalid drafts stay
+		// visible (and unapplied) so the user can see what was rejected.
+		this.setState({ usernameColorText: normalized || text });
 	};
 	resetUsernameColor = () => {
 		PS.prefs.set('usernamecolor', null);
-		this.forceUpdate();
+		this.setState({ usernameColorText: undefined });
 	};
 	setTheme = (e: Event) => {
 		const theme = (e.currentTarget as HTMLSelectElement).value as 'light' | 'dark' | 'system';
@@ -868,6 +884,10 @@ class OptionsPanel extends PSRoomPanel {
 		);
 		const automaticLanguage = Dex.text.findLanguage(Dex.text.getBrowserLanguage())?.name;
 		const defaultClient = /(?:^|;\s*)preactalpha=1(?:;|$)/.test(document.cookie) ? 'new' : 'old';
+		const usernameColor = PS.prefs.usernamecolor || BattleLog.defaultUsernameColor(PS.user.userid);
+		const usernameColorText = this.state.usernameColorText ?? usernameColor;
+		const usernameColorTextInvalid =
+			!!this.state.usernameColorText && !BattleLog.normalizeHexColor(usernameColorText);
 		return <PSPanelWrapper room={room} width={380}><div class="pad">
 			<p style="padding-left:50px">
 				<img
@@ -884,12 +904,24 @@ class OptionsPanel extends PSRoomPanel {
 			<p>
 				<label>Username color: <input
 					type="color" name="usernamecolor" onInput={this.setUsernameColor}
-					value={PS.prefs.usernamecolor || BattleLog.defaultUsernameColor(PS.user.userid)}
+					value={usernameColor}
 				/></label> {}
-				<button class="button" onClick={this.resetUsernameColor} disabled={!PS.prefs.usernamecolor}>
+				<input
+					type="text" class="textbox" name="usernamecolorhex" aria-label="Username color as hex"
+					placeholder="#ff8800" autocomplete="off" style="width:84px"
+					value={usernameColorText} aria-invalid={usernameColorTextInvalid || undefined}
+					onInput={this.setUsernameColorText} onBlur={this.commitUsernameColorText}
+				/> {}
+				<button
+					class="button" onClick={this.resetUsernameColor}
+					disabled={!PS.prefs.usernamecolor && !usernameColorTextInvalid}
+				>
 					Reset
 				</button>
-				<br /><small>Only you see this color. Saved in this browser.</small>
+				<br /><small>
+					Enter a hex color like <code>#ff8800</code> or pick one.
+					Only you see this color. Saved in this browser.
+				</small>
 			</p>
 
 			{PS.user.named && (PS.user.registered?.userid === PS.user.userid ?

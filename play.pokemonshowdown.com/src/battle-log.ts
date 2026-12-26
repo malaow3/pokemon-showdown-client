@@ -1292,6 +1292,24 @@ export class BattleLog {
 		return `color:${this.usernameColor(name)};`;
 	}
 
+	/**
+	 * Canonicalizes a user-entered hex color to #rrggbb (the format color
+	 * inputs and the usernamecolor pref use). Accepts an optional leading
+	 * `#` and the 3-digit shorthand by doubling each digit. Returns null
+	 * for anything else, including 4- and 8-digit forms with an alpha
+	 * channel, so callers can reject the input instead of storing it.
+	 */
+	static normalizeHexColor(value: string): string | null {
+		const digits = value.trim().replace(/^#/, '');
+		if (/^[0-9a-f]{6}$/i.test(digits)) return `#${digits.toLowerCase()}`;
+		if (/^[0-9a-f]{3}$/i.test(digits)) {
+			// split() rather than [...digits]: the build's spread transform
+			// would treat a string as a single concat argument.
+			return `#${digits.split('').map(digit => digit + digit).join('')}`.toLowerCase();
+		}
+		return null;
+	}
+
 	static usernameColor(name: ID) {
 		const color = this.defaultUsernameColor(name);
 		// Per-user variables also update already-rendered messages. Replays and
